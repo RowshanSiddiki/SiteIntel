@@ -1,0 +1,38 @@
+.communication-page { display: grid; gap: 16px; }
+.communication-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.communication-head h2 { margin: 0; font-size: 1.2rem; }
+.communication-head p, .communication-help { margin: 5px 0 0; color: #666; font-size: .79rem; line-height: 1.5; }
+.communication-badge { padding: .3rem .6rem; border-radius: 999px; background: #f5f4f1; color: #666; font-size: .72rem; }
+.communication-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.communication-page .communication-panel { margin: 0; padding: 18px; border: 1px solid #e5e5e5; border-radius: 14px; box-shadow: 0 4px 18px rgba(23, 23, 23, .035); }
+.communication-panel .panel-head h2 { font-size: .95rem; }
+.communication-panel .button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.communication-form { display: grid; gap: 11px; margin: 0 0 14px; }
+.communication-form[hidden] { display: none; }
+.communication-form h3 { margin: 0; font-size: .85rem; }
+.communication-tool, .communication-composer-title { border-top: 1px solid #e5e5e5; padding-top: 16px; margin-top: 18px; }
+.communication-tool h2, .communication-composer-title { margin-bottom: 12px; font-size: .95rem; }
+.communication-form label { display: grid; gap: 5px; margin: 0; color: #555; font-size: .78rem; font-weight: 600; }
+.communication-form input, .communication-form select, .communication-form textarea { width: 100%; min-width: 0; border: 1px solid #e5e5e5; border-radius: 8px; background: #fff; padding: 9px 10px; font-size: .85rem; }
+.communication-form textarea { resize: vertical; }
+.communication-recipient { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.communication-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.communication-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid #f0efed; }
+.communication-row-info { min-width: 0; display: grid; gap: 3px; }
+.communication-row-info strong, .communication-row-info span { overflow-wrap: anywhere; }
+.communication-row-info strong { font-size: .84rem; }
+.communication-row-info span { color: #666; font-size: .74rem; }
+.communication-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.communication-row-actions button, .communication-sources button { border: 0; padding: 4px; background: none; color: #a63c21; cursor: pointer; font-size: .75rem; }
+.communication-sources { padding: 10px 12px; border-radius: 8px; background: #faf9f6; color: #666; font-size: .76rem; }
+.communication-sources[hidden] { display: none; }
+.communication-sources ul { margin: 5px 0 0; padding-left: 18px; }
+.communication-notice { margin: 0; color: #555; font-size: .8rem; }
+.communication-dialog { width: min(600px, calc(100% - 32px)); max-height: 85vh; border: 1px solid #e5e5e5; border-radius: 14px; padding: 20px; color: #171717; }
+.communication-dialog::backdrop { background: rgba(23, 23, 23, .4); }
+.communication-dialog h2 { margin: 0; font-size: 1rem; }
+.communication-dialog dl { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 7px; font-size: .82rem; }
+.communication-dialog dt { color: #666; }
+.communication-dialog dd { margin: 0; overflow-wrap: anywhere; }
+.communication-preview-body { padding: 14px 0; border-top: 1px solid #eee; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; font-size: .85rem; }
+@media (max-width: 760px) { .communication-grid, .communication-recipient { grid-template-columns: minmax(0, 1fr); } }

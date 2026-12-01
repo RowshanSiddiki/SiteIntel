@@ -250,9 +250,8 @@ Migration `6c1d4e7a9b20` adds `projects.location` and the `in_progress`
 status. Apply it with `flask --app siteintel:create_app db upgrade` (back up
 the database first).
 
-Later-phase integration points are the placeholder pages' containers:
-`#ai-agent-module` and `#communication-module` in
-`templates/project/`.
+The communication workspace is available at `#communication-module` in
+`templates/project/communication.html`.
 
 ## Expenses & Bills (Phase 3)
 
@@ -387,8 +386,27 @@ The agent API is under `/api/projects/<id>/agent/`: `GET /conversations`,
 Migration `b7a1e2c9d410` adds the user- and project-scoped conversation table;
 apply it with `flask --app siteintel:create_app db upgrade`.
 
-## Future modules
+## Email Assistant
 
-Authentication, dashboard, and reports are separate blueprints; database
-extensions and configuration are centralized in `siteintel/`. Email and
-communication workflows remain future work.
+Project owners and editors can manage contacts and save, edit, preview, and
+delete unsent drafts. Project viewers can view contacts and drafts. Drafts retain
+their recipient address even if the contact is removed. Users copy the subject
+and message and send them manually from their own email application. There is no
+email delivery or account-connection integration.
+
+The generator, tone-based improver and project-update composer reuse the
+configured `LLM_MODEL`, `LLM_API_KEY`, and `LLM_BASE_URL`. The generator also
+uses project document retrieval. The configured provider receives the user's
+request or pasted draft, project name and location where applicable, the selected
+contact's name and role, and relevant document excerpts or recent report and
+analytics data. Project-update evidence distinguishes verified and unverified
+observations; missing data is not a basis for a factual claim.
+Source links show material supplied to the model, not verified support for
+every generated statement; users should check the draft and sources. When no
+relevant sources are found, the composer warns the user and generates without
+document evidence. The model may be unavailable or produce inaccurate text.
+Generated text is not saved until the user saves it.
+
+Migration `d4b6e812a730` adds `project_contacts` and `email_drafts`; back up
+the database and run `flask --app siteintel:create_app db upgrade`. Drafts and
+contacts are visible to project members. The AI Agent remains read-only.
