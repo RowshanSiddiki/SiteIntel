@@ -51,6 +51,8 @@ def create_app(test_config: Mapping[str, object] | None = None) -> Flask:
     from siteintel.auth import auth_bp
     from siteintel.agent import agent_bp
     from siteintel.agent import models as agent_models
+    from siteintel.communication import communication_bp
+    from siteintel.communication import models as communication_models
     from siteintel.dashboard import dashboard_bp
     from siteintel.documents import documents_bp
     from siteintel.expenses import expenses_bp
@@ -63,6 +65,7 @@ def create_app(test_config: Mapping[str, object] | None = None) -> Flask:
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(agent_bp)
+    app.register_blueprint(communication_bp)
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(ml_bp)
     app.register_blueprint(reports_bp)
