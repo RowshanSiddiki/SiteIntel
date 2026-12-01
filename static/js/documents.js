@@ -7,6 +7,7 @@
   const token = $('meta[name="csrf-token"]')?.content || "";
   const base = `/api/projects/${root.dataset.projectId}/documents`;
   let editable = false;
+  let previousQuestion = null;
   const questionPrefill = new URLSearchParams(window.location.search).get("q");
   if (questionPrefill && $("#doc-question")) {
     $("#doc-question").value = questionPrefill.slice(0, 1000);
@@ -198,7 +199,7 @@
     $("#doc-ask-button").disabled = true;
     $("#doc-ask-loading").hidden = false;
     try {
-      const data = await postJson("/ask", { question });
+      const data = await postJson("/ask", { question, previous_question: previousQuestion });
       const card = el("div", `doc-answer-card doc-answer-${data.status}`);
       card.append(el("p", "doc-answer-text", data.answer));
       if (data.notice) card.append(el("p", "muted", data.notice));
@@ -207,6 +208,10 @@
       }
       renderCitations(card, data.citations);
       answer.append(card);
+      if (data.status === "answered" && (!previousQuestion ||
+          !/\b(it|its|they|them|their|that|those|this|these|same)\b/i.test(question))) {
+        previousQuestion = question;
+      }
     } catch (err) {
       show($("#doc-ask-error"), err.message);
     } finally {

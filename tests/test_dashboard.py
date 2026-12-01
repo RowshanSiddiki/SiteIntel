@@ -116,11 +116,33 @@ class DashboardWorkspaceTests(unittest.TestCase):
         html = response.get_data(as_text=True)
         self.assertIn("control-room.css", html)
         self.assertIn('class="architecture-backdrop"', html)
-        self.assertIn('class="architecture-build"', html)
-        self.assertIn('class="build-crane"', html)
+        self.assertIn('class="site-crane"', html)
+        self.assertIn('class="site-crane site-crane-secondary"', html)
+        self.assertIn('class="site-worker"', html)
+        self.assertIn('class="site-equipment"', html)
+        self.assertIn('class="site-cable"', html)
+        self.assertIn('class="site-hook"', html)
+        self.assertIn('class="site-elevator"', html)
+        self.assertIn('class="architecture-build site-stage-one"', html)
+        self.assertIn('class="architecture-build site-stage-two"', html)
         self.assertIn('class="project-create-tile"', html)
         self.assertIn('title="Dashboard" aria-label="Dashboard"', html)
         self.assertIn('data-open-dialog="create-project-dialog"', html)
+
+    def test_construction_background_is_shared_with_public_and_project_pages(self):
+        project_id = self.ids_by_name["Alpha Tower"]
+        anonymous = self.app.test_client()
+        for path in ("/auth/login", "/auth/register"):
+            response = anonymous.get(path)
+            self.assertEqual(response.status_code, 200, path)
+            self.assertIn('class="architecture-backdrop" aria-hidden="true"',
+                          response.get_data(as_text=True))
+        for section in ("", "reports/", "report-builder/", "ml-predictions/", "expenses/",
+                        "document-assistant/", "ai-agent/", "communication/", "settings/"):
+            response = self.client.get(f"/dashboard/projects/{project_id}/{section}")
+            self.assertEqual(response.status_code, 200, section)
+            self.assertIn('class="architecture-backdrop" aria-hidden="true"',
+                          response.get_data(as_text=True))
 
     def test_every_section_loads_for_owner_and_is_hidden_from_strangers(self):
         project_id = self.ids_by_name["Alpha Tower"]

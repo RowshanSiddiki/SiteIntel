@@ -4,7 +4,9 @@
 It only ever reads chunks whose ``project_id`` matches, from documents that
 finished processing, and ranks them with BM25 over the stored embeddings.
 """
+import hashlib
 import math
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -18,7 +20,7 @@ BM25_K1 = 1.4
 BM25_B = 0.75
 # Share of the question's (idf-weighted) terms the best passage must contain
 # before we treat the documents as holding an answer.
-MIN_COVERAGE = 0.5
+MIN_COVERAGE = 0.3
 EXCERPT_CHARS = 700
 _QUESTION_FILLER = re.compile(r"\b(?:(?:that|this)\s+day|much|many)\b", re.IGNORECASE)
 _DATE = re.compile(
@@ -31,6 +33,16 @@ _SUMMARY_WORDS = frozenset(
     "what happened happen occurred occur summary summarize summarise overview "
     "daily day report reports construction site work activity activities".split()
 )
+logger = logging.getLogger(__name__)
+_NAME_FILLER = frozenset({"me", "my", "us", "compare", "comparison", "content", "contents"})
+_QUERY_FILLER = frozenset({"me", "my", "us", "much", "many", "latest", "last", "recent"})
+_EXTENSION = re.compile(r"\.[A-Za-z0-9]{2,5}$")
+_RELATED_TERMS = {
+    "pric": "cost rate amount bdt",
+    "cost": "price rate amount bdt",
+    "payment": "paid payable",
+    "material": "cement sand steel",
+}
 
 
 @dataclass(frozen=True)
@@ -102,12 +114,14 @@ def _query_text_and_dates(question: str) -> tuple[str, set[date]]:
     return _QUESTION_FILLER.sub(" ", _DATE.sub(remove_date, question)), dates
 
 
-_NAME_FILLER = frozenset({"me", "my", "us"})
-_EXTENSION = re.compile(r"\.[A-Za-z0-9]{2,5}$")
+def _name_tokens(text: str) -> list[str]:
+    text = re.sub(r"\b(?:pdf|jpg|jpeg|png)\b", " ", text, flags=re.I)
+    text = re.sub(r"[_./\-]+", " ", text)
+    return [term for term in tokenize(text) if term not in _NAME_FILLER]
 
 
 def _name_terms(text: str) -> set[str]:
-    return {term for term in tokenize(text) if term not in _NAME_FILLER}
+    return set(_name_tokens(text))
 
 
 def _named_documents(project_id: int, query_text: str) -> list[tuple[int, str, set[str]]]:
@@ -131,6 +145,15 @@ def _named_documents(project_id: int, query_text: str) -> list[tuple[int, str, s
 
 def _leading_chunks(rows, top_k: int) -> list[SourceChunk]:
     ordered = sorted(rows, key=lambda row: (row.document_id, row.page_number, row.id))
+    # Give each named document a source before selecting additional pages.
+    by_document = {}
+    for row in ordered:
+        by_document.setdefault(row.document_id, []).append(row)
+    ordered = []
+    while len(ordered) < top_k and any(by_document.values()):
+        for document_rows in by_document.values():
+            if document_rows and len(ordered) < top_k:
+                ordered.append(document_rows.pop(0))
     return [
         SourceChunk(
             chunk_id=row.id, document_id=row.document_id, document_name=row.file_name,
@@ -142,6 +165,14 @@ def _leading_chunks(rows, top_k: int) -> list[SourceChunk]:
     ]
 
 
+def _log_result(result: SearchResult, reason: str) -> None:
+    logger.debug(
+        "RAG result reason=%s indexed_documents=%d chunks=%d sufficient=%s sources=%s",
+        reason, result.indexed_documents, len(result.chunks), result.sufficient,
+        [(c.document_name, c.page_number, c.score, c.coverage) for c in result.chunks],
+    )
+
+
 def search_project_documents(
     project_id: int,
     question: str,
@@ -149,6 +180,7 @@ def search_project_documents(
     top_k: int = 5,
     document_ids: list[int] | None = None,
     _by_name: bool = True,
+    _allow_related_only: bool = False,
 ) -> SearchResult:
     """Rank the project's indexed passages against ``question``."""
     result = SearchResult(question=question)
@@ -176,10 +208,54 @@ def search_project_documents(
         query = query.where(DocumentChunk.document_id.in_(document_ids))
     rows = db.session.execute(query).all()
     result.indexed_documents = len({row.document_id for row in rows})
+    question_id = hashlib.sha256(question.encode("utf-8")).hexdigest()[:12]
+    logger.debug("RAG retrieval project=%s question_hash=%s indexed_documents=%d chunks_considered=%d",
+                 project_id, question_id, result.indexed_documents, len(rows))
     if top_k <= 0:
         return result
 
     query_text, requested_dates = _query_text_and_dates(question)
+    latest_report = (
+        not requested_dates
+        and re.search(r"\b(?:latest|last|most recent)\b", query_text, re.I)
+        and re.search(r"\b(?:daily|construction)\s+reports?\b", query_text, re.I)
+    )
+    if latest_report:
+        report_rows = [row for row in rows if row.reporting_date]
+        if report_rows:
+            latest = max(row.reporting_date for row in report_rows)
+            latest_rows = [row for row in report_rows if row.reporting_date == latest]
+            report_words = set(tokenize(
+                "latest last recent most daily construction report reports summary summarize summarise overview"
+            ))
+            detail = " ".join(
+                term for term in _name_tokens(query_text)
+                if term not in report_words and term not in _QUERY_FILLER
+            )
+            if detail:
+                narrowed = search_project_documents(
+                    project_id, detail, top_k=top_k,
+                    document_ids=list({row.document_id for row in latest_rows}),
+                    _by_name=False,
+                )
+                if narrowed.sufficient:
+                    narrowed.question = question
+                    _log_result(narrowed, "latest_daily_report_content")
+                    return narrowed
+            result.chunks = _leading_chunks(latest_rows, top_k)
+            result.sufficient = bool(result.chunks)
+            _log_result(result, "latest_daily_report")
+            return result
+    general_summary_terms = set(tokenize(query_text)) - _QUERY_FILLER
+    if (
+        rows and re.search(r"\b(?:documents?|files?)\b", query_text, re.I)
+        and re.search(r"\b(?:summary|summari[sz]e|overview)\b", query_text, re.I)
+        and general_summary_terms <= set(tokenize("summary summarize summarise overview file files"))
+    ):
+        result.chunks = _leading_chunks(rows, top_k)
+        result.sufficient = bool(result.chunks)
+        _log_result(result, "project_document_overview")
+        return result
     if _by_name and not requested_dates:
         named = _named_documents(project_id, query_text)
         if document_ids:
@@ -191,22 +267,22 @@ def search_project_documents(
         named_ids = [doc_id for doc_id, _, _ in named if doc_id in indexed_ids]
         if named_ids:
             title_words = set().union(*(terms for doc_id, _, terms in named if doc_id in indexed_ids))
-            remainder = " ".join(
-                word for word in re.findall(r"[A-Za-z0-9][\w.\-/]*", query_text)
-                if not (_name_terms(word) <= title_words)
-            )
+            remainder = " ".join(term for term in _name_tokens(query_text) if term not in title_words)
             if _name_terms(remainder):
                 narrowed = search_project_documents(
-                    project_id, remainder, top_k=top_k, document_ids=named_ids, _by_name=False
+                    project_id, remainder, top_k=top_k, document_ids=named_ids,
+                    _by_name=False, _allow_related_only=True,
                 )
                 if narrowed.sufficient:
                     narrowed.question = question
                     narrowed.unindexed_documents = result.unindexed_documents
+                    _log_result(narrowed, "named_document_content")
                     return narrowed
             result.chunks = _leading_chunks(
                 [row for row in rows if row.document_id in named_ids], top_k
             )
             result.sufficient = True
+            _log_result(result, "named_document_overview")
             return result
     if not rows:
         return result
@@ -228,13 +304,25 @@ def search_project_documents(
                 excerpt=_excerpt(row.text, set()), score=1.0, coverage=1.0,
                 reporting_date=row.reporting_date.isoformat(),
             ))
-        result.sufficient = bool(result.chunks)
-        return result
+        if result.chunks:
+            result.sufficient = True
+            _log_result(result, "daily_report_summary")
+            return result
+    query_tokens = [term for term in tokenize(query_text) if term not in _QUERY_FILLER]
+    query_text = " ".join(query_tokens)
     unigrams, bigrams, _ = term_counts(query_text)
     unigram_terms = set(unigrams)
-    query_terms = unigram_terms | set(bigrams)
+    expanded = " ".join(_RELATED_TERMS.get(term, "") for term in query_tokens)
+    related, _, _ = term_counts(expanded)
+    query_terms = unigram_terms | set(bigrams) | set(related)
     if not unigram_terms:
         return result
+    alternatives = {}
+    for token in query_tokens:
+        original, _, _ = term_counts(token)
+        synonyms, _, _ = term_counts(_RELATED_TERMS.get(token, ""))
+        for term in original:
+            alternatives.setdefault(term, set()).update(synonyms)
 
     vectors = [dict(zip(row.embedding["i"], row.embedding["v"])) for row in rows]
     total = len(rows)
@@ -253,13 +341,27 @@ def search_project_documents(
         for term in query_terms:
             count = vector.get(term, 0)
             if count:
-                score += idf[term] * count * (BM25_K1 + 1) / (count + norm)
+                weight = 0.35 if term in related and term not in unigram_terms else 1.0
+                score += weight * idf[term] * count * (BM25_K1 + 1) / (count + norm)
         if score <= 0:
             continue
         if row.reporting_date in requested_dates:
             score *= 1.5
-        coverage = sum(idf[term] for term in unigram_terms if term in vector) / weight_total
-        scored.append((score, coverage, row))
+        exact_matches = sum(term in vector for term in unigram_terms)
+        related_matches = {
+            term for term in unigram_terms if term not in vector
+            and any(alternative in vector for alternative in alternatives.get(term, ()))
+        }
+        matches = exact_matches + len(related_matches)
+        coverage = (
+            sum(idf[term] for term in unigram_terms if term in vector)
+            + 0.65 * sum(idf[term] for term in related_matches)
+        ) / weight_total
+        if not exact_matches and not (_allow_related_only and related_matches):
+            logger.debug("RAG reject document=%r page=%s reason=no_original_terms score=%.3f",
+                         row.file_name, row.page_number, score)
+            continue
+        scored.append((score, coverage, row, matches))
     scored.sort(key=lambda item: (-item[0], item[2].document_id, item[2].page_number))
 
     selected = []
@@ -293,7 +395,7 @@ def search_project_documents(
         selected.sort(key=lambda item: (-item[0], item[2].document_id, item[2].page_number))
 
     question_tokens = set(tokenize(question))
-    for score, coverage, row in selected:
+    for score, coverage, row, matches in selected:
         result.chunks.append(SourceChunk(
             chunk_id=row.id, document_id=row.document_id, document_name=row.file_name,
             category=row.category, page_number=row.page_number, text=row.text,
@@ -301,5 +403,24 @@ def search_project_documents(
             coverage=round(coverage, 3),
             reporting_date=row.reporting_date.isoformat() if row.reporting_date else None,
         ))
-    result.sufficient = bool(result.chunks) and max(c.coverage for c in result.chunks) >= MIN_COVERAGE
+    selected_ids = {row.id for _, _, row, _ in selected}
+    combined_terms = set().union(*(
+        vector.keys() for row, vector in zip(rows, vectors) if row.id in selected_ids
+    ))
+    combined_exact = {term for term in unigram_terms if term in combined_terms}
+    combined_related = {
+        term for term in unigram_terms - combined_exact
+        if any(alt in combined_terms for alt in alternatives.get(term, ()))
+    }
+    combined_coverage = (
+        sum(idf[term] for term in combined_exact)
+        + 0.65 * sum(idf[term] for term in combined_related)
+    ) / weight_total
+    result.sufficient = bool(selected) and (
+        len(combined_exact) + len(combined_related) >= min(2, len(unigram_terms))
+        and combined_coverage >= MIN_COVERAGE
+    )
+    _log_result(result, f"keyword_ranking candidates={len(scored)}")
+    if not result.sufficient:
+        logger.debug("RAG rejected candidates: insufficient query coverage or matching terms")
     return result

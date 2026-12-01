@@ -6,33 +6,113 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#080b12">
+    <meta name="theme-color" content="#faf9f6">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}SiteIntel{% endblock %}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/siteintel.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css', v='20261115-docs') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/control-room.css', v='20261119-11') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/control-room.css', v='20261201-motion2') }}">
     <script defer src="{{ url_for('static', filename='js/auth.js') }}"></script>
     {% if signed_in %}<script defer src="{{ url_for('static', filename='js/shell.js', v='20261114-shell') }}"></script>{% endif %}
   </head>
   <body class="{{ 'app-body' if signed_in else 'public-body' }}">
     <div class="architecture-backdrop" aria-hidden="true">
-      <svg viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMax slice" role="presentation">
-        <g class="architecture-static">
-          <path d="M0 920H1600M50 920V640H330V920M330 920V470H690V920M690 920V720H960V920M960 920V350H1270V920M1270 920V560H1530V920" />
-          <path d="M85 690H295M85 740H295M85 790H295M85 840H295M365 520H655M365 570H655M365 620H655M365 670H655M365 720H655M365 770H655M365 820H655M365 870H655" />
-          <path d="M995 400H1235M995 450H1235M995 500H1235M995 550H1235M995 600H1235M995 650H1235M995 700H1235M995 750H1235M995 800H1235M995 850H1235M1305 610H1495M1305 660H1495M1305 710H1495M1305 760H1495M1305 810H1495M1305 860H1495" />
-          <path d="M390 520V895M435 520V895M480 520V895M525 520V895M570 520V895M615 520V895M1025 400V895M1070 400V895M1115 400V895M1160 400V895M1205 400V895M1335 610V895M1380 610V895M1425 610V895M1470 610V895" />
-          <path d="M1110 350V170M1080 170H1390M1110 170L1000 260M1390 170L1460 225M1095 170L1125 170M1100 185L1120 185M1100 200L1120 200M1100 215L1120 215M1100 230L1120 230" />
+      <svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" focusable="false" role="presentation">
+        <defs>
+          <linearGradient id="site-sky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#faf9f6" />
+            <stop offset="1" stop-color="#f3e7d9" />
+          </linearGradient>
+          <linearGradient id="site-concrete" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#e7d6c6" />
+            <stop offset="1" stop-color="#cbb7a7" />
+          </linearGradient>
+        </defs>
+        <path fill="url(#site-sky)" d="M0 250h1600v650H0z" />
+        <circle cx="1285" cy="320" r="112" fill="#f3ddc4" />
+        <path fill="#eee2d5" d="M0 750l170-65 150 45 185-100 230 96 190-78 170 63 210-104 295 114v179H0z" />
+        <g class="architecture-static" fill="#dccbbc">
+          <path d="M260 795V650h120v145zm135 0V605h110v190zm930 0V610h95v185zm110 0V670h110v125z" />
+          <path d="M245 795h1320v105H245z" fill="#eadccf" />
+          <path d="M0 816h1600v84H0z" fill="#dfcebe" />
         </g>
-        <g class="architecture-build">
-          <path class="build-left" pathLength="1" d="M50 920V640H330V920" />
-          <path class="build-mid" pathLength="1" d="M330 920V470H690V920" />
-          <path class="build-mid-floors" pathLength="1" d="M365 870H655M365 820H655M365 770H655M365 720H655M365 670H655M365 620H655M365 570H655M365 520H655" />
-          <path class="build-high" pathLength="1" d="M960 920V350H1270V920" />
-          <path class="build-high-floors" pathLength="1" d="M995 850H1235M995 800H1235M995 750H1235M995 700H1235M995 650H1235M995 600H1235M995 550H1235M995 500H1235M995 450H1235M995 400H1235" />
-          <path class="build-crane" pathLength="1" d="M1110 920V170H1390M1110 170L1000 260" />
-          <path class="build-right" pathLength="1" d="M1270 920V560H1530V920" />
+        <g class="site-building">
+          <path fill="url(#site-concrete)" d="M648 778V406h478v372z" />
+          <path fill="#f5eee7" d="M666 434h442v328H666z" />
+          <g fill="#c4b0a1">
+            <path d="M674 441h88v62h-88zm107 0h88v62h-88zm107 0h88v62h-88zm107 0h106v62H995z" />
+            <path d="M674 519h88v62h-88zm107 0h88v62h-88zm107 0h88v62h-88zm107 0h106v62H995z" />
+            <path d="M674 597h88v62h-88zm107 0h88v62h-88zm107 0h88v62h-88zm107 0h106v62H995z" />
+            <path d="M674 675h88v62h-88zm107 0h88v62h-88zm107 0h88v62h-88zm107 0h106v62H995z" />
+          </g>
+          <g fill="none" stroke="#bca99a" stroke-width="6">
+            <path d="M650 512h474M650 590h474M650 668h474M650 746h474" />
+            <path d="M654 406h470M650 778h476M650 406v372m474-372v372" />
+          </g>
+          <g class="architecture-build site-stage-one">
+            <path fill="#e1cfc0" d="M648 325h478v81H648z" />
+            <path fill="#c4b0a1" d="M674 339h88v53h-88zm107 0h88v53h-88zm107 0h88v53h-88zm107 0h106v53H995z" />
+            <path fill="none" stroke="#bca99a" stroke-width="6" d="M650 325h474m-474 81h474M650 325v81m474-81v81" />
+          </g>
+          <g class="architecture-build site-stage-two">
+            <path fill="#e1cfc0" d="M648 244h478v81H648z" />
+            <path fill="#c4b0a1" d="M674 258h88v53h-88zm107 0h88v53h-88zm107 0h88v53h-88zm107 0h106v53H995z" />
+            <path fill="none" stroke="#bca99a" stroke-width="6" d="M650 244h474m-474 81h474M650 244v81m474-81v81" />
+          </g>
+          <g fill="none" stroke="#bfab9b" stroke-width="3">
+            <path d="M630 321v460m-12-408h24m-24 80h24m-24 80h24m-24 80h24m-24 80h24m-24 80h24" />
+            <path d="M1142 321v460m-12-408h24m-24 80h24m-24 80h24m-24 80h24m-24 80h24m-24 80h24" />
+          </g>
+          <g fill="none" stroke="#b88c75" stroke-width="4">
+            <path d="M1159 274v510m36-510v510M1159 300h36m-36 60h36m-36 60h36m-36 60h36m-36 60h36m-36 60h36m-36 60h36m-36 60h36" />
+          </g>
+          <g class="site-elevator">
+            <path fill="#f3d9c9" stroke="#ba7d61" stroke-width="4" d="M1152 692h50v67h-50z" />
+            <path fill="none" stroke="#ba7d61" stroke-width="3" d="M1158 704h38m-38 12h38m-38 12h38m-38 12h38m-25-36v38m12-38v38" />
+            <path fill="#e86946" d="M1152 692h50v7h-50z" />
+          </g>
+        </g>
+        <g fill="none" stroke="#bb9986" stroke-width="5">
+          <path d="M1212 798V219h26v579M1212 260l26 38-26 38 26 38-26 38 26 38-26 38 26 38-26 38 26 38-26 38 26 38" />
+        </g>
+        <g class="site-crane" fill="none" stroke="#b88670" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M1225 219l-22-47h45zM952 219h444l-32-17h-376z" />
+          <path d="M1005 202l35 17 35-17 35 17 35-17 35 17 35-17 35 17 35-17 35 17" stroke-width="3" />
+          <path d="M1225 172l-220 30m220-30l139 30" stroke-width="3" />
+          <g transform="translate(1040 219)">
+            <path class="site-cable" d="M0 0v115" stroke-width="3" />
+            <g class="site-hook">
+              <path d="M-9 115H9M0 115v12q0 12 10 12" stroke-width="4" />
+              <circle cx="0" cy="113" r="4" fill="#e86946" stroke="none" />
+            </g>
+          </g>
+        </g>
+        <g fill="none" stroke="#c3a694" stroke-width="4">
+          <path d="M462 798V385h18v413m-18-380 18 30-18 30 18 30-18 30 18 30-18 30 18 30-18 30 18 30" />
+        </g>
+        <g class="site-crane site-crane-secondary" fill="none" stroke="#c3a08d" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M471 385l-15-34h30zM315 385h315l-24-13H337zM471 351l-134 21m134-21l135 21" />
+          <path d="M357 372l27 13 27-13 27 13 27-13 27 13 27-13 27 13 27-13" stroke-width="2" />
+          <path d="M550 385v76m-7 0h14m-7 0v10q0 8 8 8" stroke-width="2" />
+        </g>
+        <g class="site-equipment" fill="#b9a493">
+          <path d="M423 786h75l15-18h40l15 18h16v20H423z" />
+          <path d="M472 768l14-30h42l18 30z" />
+          <path d="M492 742h28l11 22h-48z" fill="#f4e9de" />
+          <circle cx="449" cy="807" r="11" fill="#9e8d80" />
+          <circle cx="557" cy="807" r="11" fill="#9e8d80" />
+        </g>
+        <g class="site-worker" fill="#a99080">
+          <circle cx="600" cy="775" r="6" />
+          <path d="M594 783h12l3 16-5 1-2-9-1 13 5 10h-6l-5-9-4 9h-6l6-14z" />
+          <path d="M592 774q8-10 16 0z" fill="#d9987d" />
+        </g>
+        <g transform="translate(590 0)">
+          <g class="site-worker site-worker-secondary" fill="#a99080">
+            <circle cx="600" cy="775" r="6" />
+            <path d="M594 783h12l3 16-5 1-2-9-1 13 5 10h-6l-5-9-4 9h-6l6-14z" />
+            <path d="M592 774q8-10 16 0z" fill="#d9987d" />
+          </g>
         </g>
       </svg>
     </div>

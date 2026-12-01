@@ -45,6 +45,7 @@ SYSTEM_PROMPT = (
 )
 
 _CITATION_MARK = re.compile(r"\[(\d+)\]")
+_FOLLOW_UP = re.compile(r"\b(?:it|its|they|them|their|that|those|this|these|same)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -133,10 +134,13 @@ def answer_project_question(
     *,
     top_k: int = 5,
     document_ids: list[int] | None = None,
+    previous_question: str | None = None,
 ) -> AnswerResult:
     question = " ".join(question.split())
+    follow_up = bool(previous_question and _FOLLOW_UP.search(question))
+    search_question = f"{previous_question} {question}" if follow_up else question
     search: SearchResult = search_project_documents(
-        project_id, question, top_k=top_k, document_ids=document_ids
+        project_id, search_question, top_k=top_k, document_ids=document_ids
     )
     if search.unindexed_documents and not search.sufficient:
         names = ", ".join(search.unindexed_documents[:3])
@@ -148,8 +152,10 @@ def answer_project_question(
             "not_indexed", "none",
         )
     if search.indexed_documents == 0:
+        logger.debug("RAG answer rejected: no indexed documents in scope")
         return AnswerResult(question, NO_DOCUMENTS, "no_documents", "none")
     if not search.sufficient:
+        logger.debug("RAG answer rejected: no sufficiently relevant evidence")
         return AnswerResult(question, NO_ANSWER, "no_answer", "none")
 
     chunks = search.chunks
@@ -157,11 +163,14 @@ def answer_project_question(
     notice = None
     if config is not None:
         try:
-            raw = llm.generate(config, SYSTEM_PROMPT, _prompt(question, chunks))
+            logger.debug("RAG sending %d source chunks to language model", len(chunks))
+            raw = llm.generate(config, SYSTEM_PROMPT, _prompt(search_question, chunks))
         except llm.LLMError:
+            logger.info("RAG language model unavailable; using retrieved passages")
             notice = LLM_UNAVAILABLE_NOTICE
         else:
             if _is_refusal(raw):
+                logger.debug("RAG language model declined the supplied evidence")
                 return AnswerResult(question, NO_ANSWER, "no_answer", "llm")
             grounded = _ground(raw, chunks)
             if grounded is None:
@@ -170,7 +179,8 @@ def answer_project_question(
             text, citations = grounded
             return AnswerResult(question, text, "answered", "llm", citations)
 
-    shown = [c for c in chunks if c.coverage >= max(0.5, chunks[0].coverage * 0.6)][:3]
+    logger.debug("RAG returning extractive evidence; language model not used")
+    shown = [c for c in chunks if c.coverage >= min(0.5, chunks[0].coverage * 0.6)][:3]
     return AnswerResult(
         question, EXTRACTIVE_INTRO, "answered", "extractive",
         [_citation(i, chunk) for i, chunk in enumerate(shown, start=1)], notice,

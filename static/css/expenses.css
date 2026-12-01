@@ -1,6 +1,6 @@
 #expenses-module { display: grid; gap: 18px; }
 .fa-head { display: flex; justify-content: space-between; align-items: end; gap: 12px; flex-wrap: wrap; }
-.fa-eyebrow { margin: 0; color: var(--lime); font-size: .72rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+.fa-eyebrow { margin: 0; color: var(--accent-text); font-size: .72rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
 .fa-range { margin: 4px 0 0; color: var(--muted); font-size: .85rem; }
 .fa-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .fa-filter input { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 7px 10px; }
@@ -10,7 +10,7 @@
 .fa-kpi::after { content: ""; position: absolute; left: 18px; right: 18px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--accent); }
 .fa-kpi span { color: var(--muted); font-size: .8rem; }
 .fa-kpi strong { font-size: 1.55rem; letter-spacing: -.02em; }
-.fa-blue { --accent: #6abfff; } .fa-orange { --accent: #ffbf72; } .fa-purple { --accent: #bc9cff; }
+.fa-blue { --accent: #447a9f; } .fa-orange { --accent: #b37138; } .fa-purple { --accent: #7763a5; }
 
 .fa-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
 .fa-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 16px 12px; min-width: 0; }
@@ -22,7 +22,8 @@
 .fa-tick { fill: var(--muted); font-size: 11px; }
 .fa-guide { stroke: var(--muted); stroke-dasharray: 3 3; }
 .fa-empty { margin: 0; min-height: 220px; display: grid; place-items: center; color: var(--muted); font-size: .85rem; }
-.fa-tip { position: absolute; pointer-events: none; background: #181f31; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; display: grid; gap: 3px; font-size: .78rem; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); z-index: 2; }
+.fa-tip { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; display: grid; gap: 3px; font-size: .78rem; box-shadow: var(--shadow); z-index: 2; }
+.fa-tip[hidden] { display: none; }
 .fa-tip span::before, .fa-legend button::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot); margin-right: 6px; }
 .fa-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 .fa-legend button { background: none; border: 0; color: var(--ink); font-size: .76rem; cursor: pointer; padding: 2px 0; }

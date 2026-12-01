@@ -308,15 +308,23 @@ capped at `DOCUMENT_MAX_OCR_PAGES`), cleaned, chunked (about 1000 characters,
 - **Storage:** the existing `documents` table, with a `category` column that is
   NULL for Phase 1 daily reports. Report code only reads `category IS NULL`
   rows. Files live in `instance/project_documents/<project_id>/<uuid>.pdf`.
-- **Retrieval:** local sparse hashed-term embeddings plus BM25 ranking, with no
-  external service or new dependency. It is lexical, so it does not match
-  synonyms. Only the requesting project's completed documents are searched.
+- **Retrieval:** local sparse hashed-term embeddings and BM25 ranking, with
+  filename matching and limited construction-term query expansion. This is
+  lexical retrieval rather than a semantic embedding model; it does not
+  understand arbitrary synonyms. Only the requesting project's completed
+  documents are searched. Existing indexes do not need to be rebuilt.
 - **Answers:** if `LLM_MODEL` and `LLM_API_KEY` are set, any OpenAI-compatible
   chat endpoint (`LLM_BASE_URL`, default OpenAI) writes the answer from the
   retrieved passages. Citations come from the retrieved chunks, never the model
   text. Without an LLM, or if it fails, the top passages are shown with
   citations. Unsupported questions return the fixed "could not find sufficient
-  information" message.
+  information" message. In the Document Assistant, follow-up questions referring
+  to the preceding topic reuse the last substantive question in the current
+  page session; they still retrieve fresh project-scoped evidence.
+- **Diagnostics:** debug logs record a question fingerprint, document and chunk
+  counts, selected source names, pages and relevance scores, and rejection
+  reasons. Raw questions and document passages are not logged. Debug logs can
+  contain project document names and should be protected accordingly.
 - **Settings (env):** `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`,
   `LLM_TIMEOUT_SECONDS`, `DOCUMENT_MAX_BYTES` (25 MB), `DOCUMENT_MAX_PAGES`
   (300), `DOCUMENT_MAX_OCR_PAGES` (20), `DOCUMENT_UPLOAD_ROOT`.

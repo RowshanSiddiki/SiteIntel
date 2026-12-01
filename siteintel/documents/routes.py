@@ -254,8 +254,16 @@ def ask(project_id):
     if failure:
         return failure
     question, ids = parsed
+    previous_question = request.get_json().get("previous_question")
+    if previous_question is not None and (
+        not isinstance(previous_question, str)
+        or len(previous_question) > settings.MAX_QUESTION_CHARS
+    ):
+        return _error("invalid_question", "The previous question must be valid text.", 400)
     try:
-        result = answer_project_question(project_id, question, document_ids=ids)
+        result = answer_project_question(
+            project_id, question, document_ids=ids, previous_question=previous_question
+        )
     except SQLAlchemyError:
         db.session.rollback()
         logger.exception("Question answering failed")

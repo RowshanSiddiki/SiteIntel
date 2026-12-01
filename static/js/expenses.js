@@ -2,7 +2,7 @@
   const dataNode = document.getElementById("finance-chart-data");
   if (!dataNode) return;
   const charts = JSON.parse(dataNode.textContent).charts;
-  const COLORS = ["#c9ff36", "#6abfff", "#ffbf72", "#bc9cff", "#53d59c", "#ff777c"];
+  const COLORS = ["#e86946", "#447a9f", "#7763a5", "#b37138", "#40816f", "#a94e65"];
   const NS = "http://www.w3.org/2000/svg";
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const label = (iso) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]}`;
@@ -101,7 +101,7 @@
           el("path", { d: `M${solid[0][0]},${m.top + h} ${solid.map((p) => `L${p[0]},${p[1]}`).join(" ")} L${solid[solid.length - 1][0]},${m.top + h} Z`, fill: `url(#g-${host.dataset.chart}-${s.index})` }, svg);
         }
         el("path", { d: path, fill: "none", stroke: s.color, "stroke-width": 2.5, "stroke-linejoin": "round", "stroke-dasharray": axis === "right" ? "6 5" : "none" }, svg);
-        points.forEach((p) => p && el("circle", { cx: p[0], cy: p[1], r: 3.5, fill: "#101522", stroke: s.color, "stroke-width": 2 }, svg));
+        points.forEach((p) => p && el("circle", { cx: p[0], cy: p[1], r: 3.5, fill: "#ffffff", stroke: s.color, "stroke-width": 2 }, svg));
       });
     }
 
