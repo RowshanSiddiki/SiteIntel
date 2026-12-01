@@ -200,6 +200,7 @@ class Document(TimestampMixin, db.Model):
     category = db.Column(String(30))
     processing_status = db.Column(String(20))
     processing_error = db.Column(String(500))
+    report_processing_token = db.Column(String(32))
     page_count = db.Column(db.Integer)
     processed_at = db.Column(DateTime(timezone=True))
     reporting_date = db.Column(Date, nullable=True, index=True)

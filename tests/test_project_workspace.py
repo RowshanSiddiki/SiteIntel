@@ -81,6 +81,29 @@ class ProjectWorkspaceTests(unittest.TestCase):
         data = self.client.get(f"/api/projects/{self.project_id}/predictions").json
         return next(item for item in data["predictions"] if item["model_key"] == "cement_demand")
 
+    def test_report_builder_has_compact_actions_and_project_predictions_link(self):
+        response = self.client.get(f"/dashboard/projects/{self.project_id}/report-builder/")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn(f'href="/dashboard/projects/{self.project_id}/ml-predictions/"', html)
+        self.assertIn('title="Open ML Predictions"', html)
+        for element_id in ("builder-upload-form", "builder-date", "builder-intake",
+                           "builder-retry", "builder-history", "builder-progress",
+                           "builder-icon-preview", "builder-icon-download", "builder-files",
+                           "builder-upload-button", "builder-selected", "builder-dropzone",
+                           "builder-refresh"):
+            self.assertIn(f'id="{element_id}"', html)
+        self.assertIn('id="builder-upload-button" class="button button-primary" type="button"', html)
+        self.assertIn('accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple', html)
+        self.assertIn("Drop site documents here", html)
+        self.assertIn("Browse Files", html)
+        self.assertIn("Generated Reports", html)
+        self.assertLess(html.index("Generated Reports"), html.index("Uploaded Documents"))
+        self.assertIn('id="builder-generate"', html)
+        self.assertIn("Generate Daily Report", html)
+        self.assertIn("Run ML Predictions", html)
+        self.assertNotIn('id="builder-date-caption"', html)
+
     def test_correct_confirm_and_revert_creates_truthful_history(self):
         document_id = self.upload()
         path = f"/api/reports/documents/{document_id}"
@@ -163,7 +186,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
                 f"/api/reports/projects/{self.project_id}/builder/generate",
                 json={"reporting_date": reporting_date},
             ).status_code,
-            409,
+            201,
         )
         review = self.client.get(report_path).json
         confirmed = self.client.post(
@@ -182,7 +205,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(overview_data.status_code, 200, overview_data.json)
         self.assertTrue(
             any(
-                item["report"] == "Daily Construction Report - 2026-03-14.pdf"
+                item["report"] == "Daily Construction Report - 2026-03-14 - v2.pdf"
                 for item in overview_data.json["history"]
                 if item["type"] == "predictions_generated"
             )
@@ -199,7 +222,9 @@ class ProjectWorkspaceTests(unittest.TestCase):
             "site-notes.png",
         )
         with self.app.app_context():
-            saved = db.session.scalar(db.select(DailyConstructionReport))
+            saved = db.session.scalar(db.select(DailyConstructionReport).where(
+                DailyConstructionReport.is_current.is_(True)
+            ))
             generated_document_id = saved.document_id
             self.assertIn("Crew poured footing concrete by hand.", saved.report_text)
             chunks = db.session.scalars(
@@ -236,7 +261,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(repeated.status_code, 201, repeated.json)
         self.assertEqual(repeated.json["report"]["id"], generated.json["report"]["id"])
         with self.app.app_context():
-            self.assertEqual(db.session.query(DailyConstructionReport).count(), 1)
+            self.assertEqual(db.session.query(DailyConstructionReport).count(), 2)
             self.assertEqual(
                 db.session.query(DocumentPrediction).filter_by(
                     document_id=generated_document_id
@@ -256,7 +281,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(confirmed.status_code, 200)
 
         with patch(
-            "siteintel.reports.routes.generate_for_review",
+            "siteintel.reports.automation.generate_for_document",
             side_effect=RuntimeError("test-only prediction failure"),
         ):
             response = self.client.post(
@@ -273,6 +298,11 @@ class ProjectWorkspaceTests(unittest.TestCase):
                 )
             )
             self.assertIsNotNone(saved)
+        predictions_url = f"/api/projects/{self.project_id}/predictions"
+        self.assertEqual(self.client.get(predictions_url).json["current"], [])
+        retry = self.client.post(predictions_url + "/generate", json={})
+        self.assertEqual(retry.status_code, 200, retry.json)
+        self.assertEqual(len(self.client.get(predictions_url).json["current"]), 3)
 
     def test_daily_report_search_citations_reprocessing_and_isolation(self):
         reporting_date = "2026-11-19"
@@ -426,11 +456,16 @@ class ProjectWorkspaceTests(unittest.TestCase):
         regenerated = self.client.post(generate_url, json={"reporting_date": reporting_date})
         self.assertEqual(regenerated.json["index_status"], "completed")
         with self.app.app_context():
+            new_document_id = regenerated.json["report"]["document_id"]
             chunks = db.session.scalars(
-                db.select(DocumentChunk).where(DocumentChunk.document_id == generated_id)
+                db.select(DocumentChunk).where(DocumentChunk.document_id == new_document_id)
             ).all()
             self.assertTrue(any("41 bags" in chunk.text for chunk in chunks))
             self.assertFalse(any("40 bags" in chunk.text for chunk in chunks))
+            previous = db.session.scalars(
+                db.select(DocumentChunk).where(DocumentChunk.document_id == generated_id)
+            ).all()
+            self.assertTrue(any("40 bags" in chunk.text for chunk in previous))
 
     def test_daily_report_costs_are_reviewable_and_source_linked(self):
         document_id = self.upload(
@@ -546,6 +581,28 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.login("stranger")
         self.assertEqual(self.client.get(workspace).status_code, 404)
         self.assertNotIn(b"report.png", self.client.get("/dashboard/").data)
+
+    def test_overview_exposes_project_navigation_and_dynamic_sections(self):
+        workspace = f"/dashboard/projects/{self.project_id}/"
+        html = self.client.get(workspace).get_data(as_text=True)
+        for element_id in ("overview-predictions", "overview-reports", "history-content"):
+            self.assertIn(f'id="{element_id}"', html)
+        self.assertIn("Recent Reports", html)
+        self.assertIn("Recent Activity", html)
+        self.assertIn('aria-current="page"', html)
+        for section in ("reports", "report-builder", "ml-predictions", "expenses",
+                        "document-assistant", "ai-agent", "communication"):
+            self.assertIn(f'href="{workspace}{section}/"', html)
+            self.assertEqual(self.client.get(f"{workspace}{section}/").status_code, 200)
+
+    def test_reports_metadata_preserves_dated_legacy_review(self):
+        document_id = self.upload(reporting_date="2026-03-15")
+        document = next(item for item in self.client.get(
+            f"/api/projects/{self.project_id}").json["documents"] if item["id"] == document_id)
+        self.assertEqual(document["reporting_date"], "2026-03-15")
+        self.assertIsNone(document["processing_status"])
+        self.assertFalse(document["reviewed"])
+        self.assertEqual(self.client.get(f"/api/reports/documents/{document_id}").status_code, 200)
 
     def test_confirm_requires_csrf(self):
         document_id = self.upload()

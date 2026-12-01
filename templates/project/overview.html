@@ -1,25 +1,29 @@
 {% extends "project/base.html" %}
 {% from "_icons.html" import icon %}
 {% block section %}
+<div class="ov-section-head"><h2>ML Predictions</h2><a class="ov-all" href="{{ url_for('dashboard.project_section', project_id=project.id, section='ml-predictions') }}">View predictions {{ icon("arrow-right", 14) }}</a></div>
 <div id="overview-predictions" class="ov-cards" data-href="{{ url_for('dashboard.project_section', project_id=project.id, section='ml-predictions') }}" aria-label="ML predictions">
   <span class="ov-card"><span class="muted">Loading…</span></span>
 </div>
 
 <div class="ov-grid">
   <section class="ov-panel">
-    <div class="ov-head"><h2>Reports</h2><a class="ov-all" href="{{ url_for('dashboard.project_section', project_id=project.id, section='reports') }}">View all {{ icon("arrow-right", 14) }}</a></div>
+    <div class="ov-head"><h2>Recent Reports</h2><a class="ov-all" href="{{ url_for('dashboard.project_section', project_id=project.id, section='reports') }}">View all {{ icon("arrow-right", 14) }}</a></div>
     <div id="overview-reports"><p class="empty-copy">Loading…</p></div>
   </section>
   <section class="ov-panel">
-    <div class="ov-head"><h2>Activity</h2></div>
+    <div class="ov-head"><h2>Recent Activity</h2></div>
     <div id="history-content"><p class="empty-copy">Loading…</p></div>
   </section>
 </div>
 
-<nav class="ov-quick" aria-label="Quick access">
-  {% for slug, label, glyph in [('reports', 'Reports', 'file-text'), ('report-builder', 'Report Builder', 'dashboard'), ('ml-predictions', 'ML Predictions', 'chart'), ('expenses', 'Expenses & Bills', 'wallet'), ('document-assistant', 'Document Assistant', 'file-search'), ('ai-agent', 'AI Agent', 'bot'), ('communication', 'Email & Communication', 'mail')] %}
-  <a href="{{ url_for('dashboard.project_section', project_id=project.id, section=slug) }}">{{ icon(glyph, 20) }}<span>{{ label }}</span></a>
-  {% endfor %}
-</nav>
+<section class="ov-nav-panel">
+  <div class="ov-head"><h2>Project tools</h2></div>
+  <nav class="ov-quick" aria-label="Project tools">
+    {% for slug, label, glyph in [('reports', 'Reports', 'file-text'), ('report-builder', 'Report Builder', 'dashboard'), ('ml-predictions', 'ML Predictions', 'chart'), ('expenses', 'Expenses & Bills', 'wallet'), ('document-assistant', 'Document Assistant', 'file-search'), ('ai-agent', 'AI Agent', 'bot'), ('communication', 'Email & Communication', 'mail')] %}
+    <a href="{{ url_for('dashboard.project_section', project_id=project.id, section=slug) }}">{{ icon(glyph, 18) }}<span>{{ label }}</span>{{ icon("arrow-right", 14) }}</a>
+    {% endfor %}
+  </nav>
+</section>
 {% endblock %}
-{% block page_scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='css/overview.css', v='20261201-light') }}"><script defer src="{{ url_for('static', filename='js/report.js', v='20261124-overview') }}"></script>{% endblock %}
+{% block page_scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='css/overview.css', v='20261201-dashboard') }}"><script defer src="{{ url_for('static', filename='js/report.js', v='20261201-dashboard') }}"></script>{% endblock %}

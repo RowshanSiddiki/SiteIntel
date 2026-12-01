@@ -206,6 +206,10 @@ def search_project_documents(
     )
     if document_ids:
         query = query.where(DocumentChunk.document_id.in_(document_ids))
+    else:
+        query = query.where(
+            (DailyConstructionReport.id.is_(None)) | (DailyConstructionReport.is_current.is_(True))
+        )
     rows = db.session.execute(query).all()
     result.indexed_documents = len({row.document_id for row in rows})
     question_id = hashlib.sha256(question.encode("utf-8")).hexdigest()[:12]

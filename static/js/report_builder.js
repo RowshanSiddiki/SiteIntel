@@ -1,248 +1,366 @@
-// Project Report Builder: upload, verify, consolidate and retrieve daily reports.
+// The server stores each original before processing the entire selected batch.
 (() => {
   const root = document.querySelector("#project-workspace");
-  const page = document.querySelector("#builder-upload-form");
-  if (!root || !page) return;
-
+  const form = document.querySelector("#builder-upload-form");
+  if (!root || !form) return;
   const $ = (selector) => document.querySelector(selector);
   const projectId = root.dataset.projectId;
-  const token = $('meta[name="csrf-token"]')?.content || "";
-  const dateInput = $("#builder-date");
-  const uploadButton = $("#builder-upload-button");
+  const base = `/api/reports/projects/${projectId}/builder`;
+  const date = $("#builder-date");
+  const button = $("#builder-upload-button");
+  const filesInput = $("#builder-files");
+  const dropzone = $("#builder-dropzone");
+  const retry = $("#builder-retry");
+  const generate = $("#builder-generate");
   const progress = $("#builder-progress");
-  const intake = $("#builder-intake");
-  const history = $("#builder-history");
-  const generateButton = $("#builder-generate");
-  let canEdit = false;
+  const token = $('meta[name="csrf-token"]')?.content || "";
+  let editable = false;
+  let busy = false;
+  let loadId = 0;
+  let recoveryDate = null;
+  const openDates = new Set();
+  const openVersions = new Set();
+  const openDuplicates = new Set();
 
-  const node = (tag, className, value) => {
+  function updateControls() {
+    button.disabled = !editable || busy;
+    filesInput.disabled = !editable || busy;
+    date.disabled = busy;
+    retry.disabled = busy;
+    generate.disabled = !editable || busy;
+    document.querySelectorAll(".builder-retry-date").forEach((item) => { item.disabled = busy; });
+    dropzone.classList.toggle("is-disabled", !editable || busy);
+  }
+  function node(tag, className, value) {
     const element = document.createElement(tag);
     if (className) element.className = className;
     if (value !== undefined) element.textContent = value;
     return element;
-  };
-  const message = (selector, value) => {
-    const target = $(selector);
-    target.textContent = value || "";
-    target.hidden = !value;
-  };
-  const escapeDate = (date) => encodeURIComponent(date);
-  const api = async (url, options = {}) => {
+  }
+  function message(selector, value) {
+    const element = $(selector);
+    element.textContent = value || "";
+    element.hidden = !value;
+  }
+  function icon(name) {
+    return $(`#builder-icon-${name}`).content.cloneNode(true);
+  }
+  function iconLink(name, label, href) {
+    const link = node("a", "builder-icon-action");
+    link.href = href;
+    link.title = label;
+    link.setAttribute("aria-label", label);
+    link.append(icon(name));
+    return link;
+  }
+  async function api(url, options = {}) {
     const response = await fetch(url, {
-      credentials: "same-origin",
-      ...options,
+      credentials: "same-origin", ...options,
       headers: { "X-CSRFToken": token, ...(options.headers || {}) },
     });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body?.error?.message || "The request failed.");
-    return body;
-  };
-  const json = (body) => ({
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  function renderIntake(data) {
-    canEdit = data.editable;
-    intake.replaceChildren();
-    $("#builder-date-caption").textContent = data.reporting_date;
-    generateButton.disabled = !canEdit || data.documents.length === 0
-      || data.documents.some((item) => !item.reviewed);
-    if (!data.documents.length) {
-      intake.append(node("p", "empty-copy", "No documents uploaded for this date."));
-      return;
-    }
-
-    data.documents.forEach((item) => {
-      const card = node("article", "builder-source");
-      const header = node("div", "builder-source-head");
-      const title = node("div");
-      title.append(node("strong", "", item.file_name));
-      const link = node("a", "text-link", "View original");
-      link.href = item.view_url;
-      link.target = "_blank";
-      link.rel = "noopener";
-      title.append(link);
-      const status = node("span", `builder-review-status${item.reviewed ? " is-reviewed" : ""}`,
-        item.reviewed ? "Reviewed" : "Needs review");
-      header.append(title, status);
-      card.append(header);
-      const ocr = item.ocr || {};
-      if (ocr.provider === "local_tesseract") {
-        card.append(node(
-          "p",
-          "builder-ocr-notice",
-          "Handwriting recognition is not configured. Verify handwritten details against the original.",
-        ));
-      } else if (ocr.handwriting_detected || (ocr.low_confidence_fields || []).length) {
-        card.append(node(
-          "p",
-          "builder-ocr-notice",
-          "Handwriting detected. Check highlighted values against the original.",
-        ));
-      }
-
-      const form = node("form", "builder-review-form");
-      form.dataset.documentId = item.id;
-      const fields = Object.entries(item.fields);
-      const lowConfidence = new Set(ocr.low_confidence_fields || []);
-      if (!fields.length) {
-        form.append(node("p", "muted", "No labeled fields were extracted. You can still confirm this document."));
-      }
-      fields.forEach(([label, value]) => {
-        const isLowConfidence = lowConfidence.has(label);
-        const wrapper = node("label", `builder-field${isLowConfidence ? " is-low-confidence" : ""}`);
-        wrapper.append(node("span", "", label));
-        if (isLowConfidence) {
-          wrapper.append(node("small", "builder-field-warning", "Low confidence — verify this value"));
-        }
-        const isNotes = label.startsWith("Site notes");
-        const input = node(isNotes ? "textarea" : "input");
-        if (!isNotes) input.type = "text";
-        input.name = label;
-        input.value = value;
-        input.maxLength = isNotes ? 4000 : 2000;
-        input.disabled = !canEdit;
-        wrapper.append(input);
-        form.append(wrapper);
-      });
-      const save = node("button", "button button-secondary button-small", item.reviewed ? "Save review" : "Confirm details");
-      save.type = "submit";
-      save.disabled = !canEdit;
-      form.append(save);
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        save.disabled = true;
-        try {
-          const reviewedFields = Object.fromEntries(new FormData(form).entries());
-          await api(`/api/reports/documents/${item.id}/confirm`, json({
-            fields: reviewedFields,
-            review_id: item.review_id,
-          }));
-          message("#builder-error", "");
-          await loadIntake();
-        } catch (error) {
-          message("#builder-error", error.message);
-          save.disabled = false;
+    let data;
+    try { data = await response.json(); }
+    catch { throw new Error(`The server returned an invalid response (HTTP ${response.status}).`); }
+    if (!response.ok) throw new Error(data?.error?.message || `The request failed (HTTP ${response.status}).`);
+    return data;
+  }
+  function upload(body) {
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", `${base}/upload`);
+      request.setRequestHeader("X-CSRFToken", token);
+      request.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable) {
+          progress.value = Math.round(event.loaded * 100 / event.total);
+          message("#builder-status", `Uploading documents… ${progress.value}%`);
         }
       });
-      card.append(form);
-      intake.append(card);
+      request.upload.addEventListener("load", () => {
+        progress.removeAttribute("value");
+        message("#builder-status", "Upload complete. Processing documents and generating report…");
+      });
+      request.addEventListener("load", () => {
+        let data;
+        try { data = JSON.parse(request.responseText); }
+        catch { reject(new Error(`The server returned an invalid response (HTTP ${request.status}).`)); return; }
+        if (request.status < 200 || request.status >= 300) {
+          reject(new Error(data?.error?.message || `The upload failed (HTTP ${request.status}).`));
+          return;
+        }
+        resolve(data);
+      });
+      request.addEventListener("error", () => reject(new Error("Upload failed. Check your connection and try again.")));
+      request.addEventListener("abort", () => reject(new Error("Upload was interrupted. Check the document list before retrying.")));
+      request.send(body);
     });
   }
-
-  async function loadIntake() {
-    if (!dateInput.value) return;
-    try {
-      const data = await api(`/api/reports/projects/${projectId}/builder/intake?date=${escapeDate(dateInput.value)}`);
-      renderIntake(data);
-    } catch (error) {
-      message("#builder-error", error.message);
-      intake.replaceChildren(node("p", "empty-copy", "Documents could not be loaded."));
-    }
+  function statusBadge(status, prefix = "") {
+    const value = status || "unknown";
+    const labels = { completed: "Completed", failed: "Failed", pending: "Pending", processing: "Processing", unknown: "Unknown" };
+    const badge = node("span", `builder-status-badge is-${value}`);
+    badge.append(icon(value === "completed" ? "check" : value === "failed" ? "error" : "clock"));
+    badge.append(document.createTextNode(`${prefix}${labels[value] || "Unknown"}`));
+    return badge;
   }
-
-  async function loadHistory() {
+  function retryDate(day) {
+    return run(() => api(`${base}/retry`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reporting_date: day }),
+    }), day);
+  }
+  function documentRow(item) {
+    const row = node("div", "builder-document");
+    row.dataset.documentId = String(item.id);
+    const head = node("div", "builder-document-main");
+    const fileIcon = node("span", "builder-file-icon");
+    fileIcon.append(icon("document"));
+    const ext = item.name.split(".").pop().toUpperCase();
+    fileIcon.title = `${ext} document`;
+    head.append(fileIcon, node("strong", "builder-document-name", item.name));
+    const actions = node("div", "builder-document-actions");
+    actions.append(statusBadge(item.processing_status || "completed"));
+    const link = iconLink("preview", `View original: ${item.name}`, `/api/reports/documents/${item.id}/file`);
+    link.target = "_blank";
+    link.rel = "noopener";
+    actions.append(link);
+    row.append(head, actions);
+    return row;
+  }
+  async function loadFailureDetails(section, day) {
     try {
-      const data = await api(`/api/reports/projects/${projectId}/builder/reports`);
-      history.replaceChildren();
-      if (!data.reports.length) {
-        history.append(node("p", "empty-copy", "Generated reports will appear here."));
-        return;
-      }
-      const list = node("div", "builder-history-list");
-      data.reports.forEach((report) => {
-        const row = node("article", "builder-history-row");
-        const summary = node("div");
-        summary.append(node("strong", "", report.reporting_date));
-        summary.append(node("small", "muted", `${report.source_count} source document${report.source_count === 1 ? "" : "s"} · Index ${report.processing_status}`));
-        const actions = node("div", "builder-history-actions");
-        const view = node("a", "button button-secondary button-small", "View");
-        view.href = report.url;
-        const download = node("a", "button button-secondary button-small", "PDF");
-        download.href = report.download_url;
-        actions.append(view, download);
-        row.append(summary, actions);
-        list.append(row);
+      const data = await api(`${base}/intake?date=${encodeURIComponent(day)}`);
+      if (!section.isConnected) return;
+      data.documents.forEach((item) => {
+        if (!item.processing_error) return;
+        const row = section.querySelector(`[data-document-id="${item.id}"]`);
+        if (row && !row.querySelector(".builder-document-error")) {
+          row.append(node("p", "builder-document-error", item.processing_error));
+        }
       });
-      history.append(list);
     } catch (error) {
-      history.replaceChildren(node("p", "form-error", error.message));
+      if (section.isConnected) section.append(node("p", "form-error", error.message));
     }
   }
-
-  dateInput.addEventListener("change", loadIntake);
-  page.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const files = [...$("#builder-files").files];
-    if (!files.length || !dateInput.value) {
-      message("#builder-error", "Choose a reporting date and at least one file.");
+  function renderDocuments(documents) {
+    const intake = $("#builder-intake");
+    intake.replaceChildren();
+    if (!documents.length) {
+      intake.append(node("p", "empty-copy", "No documents uploaded yet."));
       return;
     }
-    uploadButton.disabled = true;
-    progress.hidden = false;
-    progress.max = files.length;
-    progress.value = 0;
-    message("#builder-error", "");
-    let uploaded = 0;
-    const failures = [];
-    for (const file of files) {
-      message("#builder-status", `Processing ${file.name}…`);
-      const body = new FormData();
-      body.append("project_id", projectId);
-      body.append("reporting_date", dateInput.value);
-      body.append("image", file);
-      try {
-        await api("/api/reports/extract", {
-          method: "POST",
-          headers: { "Idempotency-Key": crypto.randomUUID().replaceAll("-", "") },
-          body,
-        });
-        uploaded += 1;
-      } catch (error) {
-        failures.push(`${file.name}: ${error.message}`);
+    const groups = new Map();
+    documents.forEach((item) => {
+      const day = item.reporting_date || "";
+      if (!groups.has(day)) groups.set(day, []);
+      groups.get(day).push(item);
+    });
+    [...groups.keys()].sort((a, b) => b.localeCompare(a)).forEach((day) => {
+      const items = groups.get(day);
+      const section = node("details", "builder-date-group");
+      section.open = openDates.has(day);
+      section.addEventListener("toggle", () => {
+        if (section.open) {
+          openDates.add(day);
+          if (day && items.some((item) => item.processing_status === "failed")) loadFailureDetails(section, day);
+        } else openDates.delete(day);
+      });
+      const unique = new Map();
+      items.forEach((item) => {
+        const key = item.sha256 ? `hash:${item.sha256}` : `id:${item.id}`;
+        if (!unique.has(key)) unique.set(key, []);
+        unique.get(key).push(item);
+      });
+      const summary = node("summary", "builder-date-summary");
+      summary.append(node("strong", "", day || "Undated"), node("span", "builder-count", `${unique.size}`));
+      section.append(summary);
+      if (editable && day && items.some((item) => ["failed", "pending", "processing"].includes(item.processing_status))) {
+        const failed = items.some((item) => item.processing_status === "failed");
+        const retryButton = node("button", "builder-retry-date", failed ? "Retry Failed" : "Resume processing");
+        retryButton.type = "button";
+        retryButton.addEventListener("click", () => retryDate(day));
+        section.append(retryButton);
       }
-      progress.value += 1;
+      unique.forEach((copies, key) => {
+        copies.sort((a, b) =>
+          Number(b.processing_status === "completed" || !b.processing_status) - Number(a.processing_status === "completed" || !a.processing_status)
+          || b.id - a.id);
+        section.append(documentRow(copies[0]));
+        if (copies.length > 1) {
+          const duplicateKey = `${day}:${key}`;
+          const more = node("details", "builder-duplicates");
+          more.open = openDuplicates.has(duplicateKey);
+          more.addEventListener("toggle", () => more.open ? openDuplicates.add(duplicateKey) : openDuplicates.delete(duplicateKey));
+          more.append(node("summary", "", `Other identical uploads (${copies.length - 1})`));
+          copies.slice(1).forEach((item) => more.append(documentRow(item)));
+          section.append(more);
+        }
+      });
+      intake.append(section);
+    });
+  }
+  function formatTime(value) {
+    if (!value) return "Time unavailable";
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString(undefined, {
+      year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    });
+  }
+  function reportVersion(report, current) {
+    const row = node("div", `builder-report-version${current ? " is-current" : ""}`);
+    const info = node("div", "builder-report-info");
+    if (current) info.append(node("span", "builder-version-badge is-current", "Current"));
+    info.append(node("strong", "", `Version ${report.version}`));
+    info.append(node("span", "builder-report-detail", `${report.source_count} source${report.source_count === 1 ? "" : "s"} · ${formatTime(report.created_at)}`));
+    info.append(statusBadge(report.processing_status, "Index: "));
+    const actions = node("div", "builder-report-actions");
+    if (current && editable && report.processing_status !== "completed") {
+      const retryButton = node("button", "builder-retry-date", "Retry report processing");
+      retryButton.type = "button";
+      retryButton.addEventListener("click", () => retryDate(report.reporting_date));
+      actions.append(retryButton);
     }
-    $("#builder-files").value = "";
-    uploadButton.disabled = !canEdit;
-    progress.hidden = true;
-    message("#builder-status", uploaded ? `${uploaded} document${uploaded === 1 ? "" : "s"} processed.` : "");
-    message("#builder-error", failures.join(" "));
-    await loadIntake();
-  });
-
-  generateButton.addEventListener("click", async () => {
-    generateButton.disabled = true;
-    message("#builder-error", "");
-    message("#builder-status", "Generating report and indexing it for Document Assistant…");
-    try {
-      const data = await api(`/api/reports/projects/${projectId}/builder/generate`, json({
-        reporting_date: dateInput.value,
-      }));
-      if (data.index_status !== "completed") {
-        message("#builder-status", "Report created, but indexing needs attention. Reprocess it in Document Assistant.");
-      } else if (data.prediction_status === "failed") {
-        message("#builder-status", "Report created and indexed. ML predictions could not be completed; open ML Predictions to retry.");
-      } else {
-        message("#builder-status", "Daily report ready and searchable.");
+    actions.append(
+      iconLink("preview", `Preview report ${report.reporting_date}, version ${report.version}`, report.url),
+      iconLink("download", `Download PDF for ${report.reporting_date}, version ${report.version}`, report.download_url),
+    );
+    actions.querySelectorAll("a").forEach((link, index) => {
+      link.classList.add("builder-labeled-action");
+      link.append(node("span", "", index === 0 ? "Preview" : "Download PDF"));
+    });
+    row.append(info, actions);
+    return row;
+  }
+  function renderHistory(reports) {
+    const history = $("#builder-history");
+    history.replaceChildren();
+    if (!reports.length) {
+      history.append(node("p", "empty-copy", "Generated reports will appear here."));
+      return;
+    }
+    const groups = new Map();
+    reports.forEach((report) => {
+      if (!groups.has(report.reporting_date)) groups.set(report.reporting_date, []);
+      groups.get(report.reporting_date).push(report);
+    });
+    groups.forEach((versions, day) => {
+      const card = node("article", "builder-report-card");
+      card.append(node("h3", "", day));
+      const current = versions.find((item) => item.is_current);
+      if (current) card.append(reportVersion(current, true));
+      const previous = versions.filter((item) => !item.is_current);
+      if (previous.length) {
+        const details = node("details", "builder-versions");
+        details.open = openVersions.has(day);
+        details.addEventListener("toggle", () => details.open ? openVersions.add(day) : openVersions.delete(day));
+        details.append(node("summary", "", `Previous versions (${previous.length})`));
+        previous.forEach((report) => details.append(reportVersion(report, false)));
+        card.append(details);
       }
-      await loadHistory();
-      window.location.assign(data.url);
+      history.append(card);
+    });
+  }
+  async function refresh() {
+    const serial = ++loadId;
+    try {
+      const [project, history] = await Promise.all([
+        api(`/api/projects/${projectId}`), api(`${base}/reports`),
+      ]);
+      if (serial !== loadId) return;
+      editable = project.editable;
+      $("#builder-refresh").hidden = true;
+      if (recoveryDate && !project.documents.some((item) => item.reporting_date === recoveryDate)) {
+        retry.hidden = true;
+      }
+      renderDocuments(project.documents);
+      renderHistory(history.reports);
+      updateControls();
+    } catch (error) {
+      if (serial === loadId) {
+        message("#builder-error", error.message);
+        $("#builder-refresh").hidden = false;
+        for (const selector of ["#builder-intake", "#builder-history"]) {
+          const container = $(selector);
+          if (container.querySelector(".empty-copy")?.textContent.startsWith("Loading")) {
+            container.replaceChildren(node("p", "empty-copy", "Could not load this section."));
+          }
+        }
+      }
+    }
+  }
+  async function run(operation, day, uploading = false) {
+    if (busy || !editable) return;
+    busy = true;
+    recoveryDate = null;
+    retry.hidden = true;
+    updateControls();
+    progress.hidden = false;
+    if (uploading) progress.value = 0;
+    else progress.removeAttribute("value");
+    message("#builder-error", "");
+    message("#builder-status", uploading ? "Uploading documents… 0%" : "Processing documents and generating report…");
+    try {
+      const result = await operation();
+      message("#builder-status", result.report.processing_status !== "completed"
+        ? `Report saved; indexing status: ${result.report.processing_status || "unknown"}.`
+        : result.prediction_status === "failed"
+          ? "Report saved and indexed, but prediction generation failed."
+          : result.created ? `Report version ${result.report.version} ready. Preview or download it below.`
+            : `Report version ${result.report.version} is already up to date. Preview or download it below.`);
+      if (uploading) $("#builder-selected").hidden = true;
     } catch (error) {
       message("#builder-status", "");
       message("#builder-error", error.message);
-      generateButton.disabled = false;
+      recoveryDate = day;
+      retry.hidden = false;
+    } finally {
+      openDates.add(day);
+      await refresh();
+      progress.hidden = true;
+      busy = false;
+      updateControls();
     }
+  }
+  function submitFiles(files) {
+    if (!files.length || busy || !editable) return;
+    const selected = $("#builder-selected");
+    selected.replaceChildren();
+    files.forEach((file) => selected.append(node("li", "", file.name)));
+    selected.hidden = false;
+    if (!date.value) { message("#builder-error", "Choose a reporting date before uploading."); return; }
+    const invalid = files.find((file) => !/\.(pdf|jpe?g|png)$/i.test(file.name));
+    if (invalid) { message("#builder-error", `${invalid.name}: choose a PDF, JPG, or PNG file.`); return; }
+    const day = date.value;
+    const body = new FormData();
+    body.append("reporting_date", day);
+    files.forEach((file) => body.append("files", file));
+    run(() => upload(body), day, true);
+  }
+  date.addEventListener("change", () => { if (date.value) openDates.add(date.value); refresh(); });
+  form.addEventListener("submit", (event) => event.preventDefault());
+  button.addEventListener("click", () => { if (!busy && editable) filesInput.click(); });
+  filesInput.addEventListener("change", () => {
+    const files = [...filesInput.files];
+    filesInput.value = "";
+    submitFiles(files);
   });
-
+  ["dragenter", "dragover"].forEach((name) => dropzone.addEventListener(name, (event) => {
+    event.preventDefault();
+    if (editable && !busy) dropzone.classList.add("is-dragging");
+  }));
+  ["dragleave", "drop"].forEach((name) => dropzone.addEventListener(name, (event) => {
+    event.preventDefault();
+    dropzone.classList.remove("is-dragging");
+  }));
+  dropzone.addEventListener("drop", (event) => submitFiles([...event.dataTransfer.files]));
+  retry.addEventListener("click", () => { if (recoveryDate) retryDate(recoveryDate); });
+  generate.addEventListener("click", () => {
+    if (!date.value) { message("#builder-error", "Choose a reporting date first."); return; }
+    retryDate(date.value);
+  });
+  $("#builder-refresh").addEventListener("click", () => { message("#builder-error", ""); refresh(); });
   const today = new Date();
-  dateInput.value = [
-    today.getFullYear(),
-    String(today.getMonth() + 1).padStart(2, "0"),
-    String(today.getDate()).padStart(2, "0"),
-  ].join("-");
-  loadIntake();
-  loadHistory();
+  date.value = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, "0"),
+    String(today.getDate()).padStart(2, "0")].join("-");
+  openDates.add(date.value);
+  refresh();
 })();

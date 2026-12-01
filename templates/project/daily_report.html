@@ -6,7 +6,7 @@
   <div>
     <p class="eyebrow">Daily construction report</p>
     <h2>{{ report.reporting_date.strftime("%B %-d, %Y") }}</h2>
-    <p class="muted">{{ report.generated_document.file_name }}</p>
+    <p class="muted">{{ report.generated_document.file_name }} · Version {{ report.version }}{% if report.is_current %} · Current{% endif %}</p>
   </div>
   <div class="daily-report-actions">
     <a class="button button-secondary" href="{{ url_for('dashboard.project_section', project_id=project.id, section='ml-predictions') }}">Run ML Predictions</a>
@@ -29,9 +29,22 @@
     <div class="daily-report-field">
       <strong>{{ item.label }}</strong>
       <p>{{ item.value }}</p>
-      <small>Source: {{ item.source_name }}</small>
+      <small>Source: {{ item.source_name }} · {{ item.get("trust", "verified")|capitalize }}</small>
+      {% for source in item.get("additional_sources", []) %}<small>Also in: {{ source.file_name }}</small>{% endfor %}
     </div>
     {% endfor %}
+    {% if report.fields.get("estimates") %}
+    <section class="daily-report-section">
+      <h3>Estimates — not observed</h3>
+      {% for item in report.fields["estimates"] %}
+      <div class="daily-report-field">
+        <strong>{{ item.label }}</strong>
+        <p>{{ item.value }}</p>
+        <small>Estimated using {{ item.method }} from {{ item.source_review_ids|length }} reviewed records.</small>
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
   </section>
   {% else %}
   <p class="empty-copy">No labeled information was extracted from these documents.</p>

@@ -237,7 +237,8 @@ def _project_overview(project_id: int) -> dict:
         return {"found": False}
     report_count = db.session.scalar(
         db.select(func.count()).select_from(DailyConstructionReport).where(
-            DailyConstructionReport.project_id == project_id
+            DailyConstructionReport.project_id == project_id,
+            DailyConstructionReport.is_current.is_(True),
         )
     )
     document_count = db.session.scalar(
@@ -272,7 +273,8 @@ def _project_overview(project_id: int) -> dict:
 
 def _daily_reports(project_id: int, arguments: dict) -> dict:
     query = db.select(DailyConstructionReport).where(
-        DailyConstructionReport.project_id == project_id
+        DailyConstructionReport.project_id == project_id,
+        DailyConstructionReport.is_current.is_(True),
     )
     query = _date_range(query, DailyConstructionReport.reporting_date, arguments)
     limit = arguments.get("limit", 5)
@@ -627,6 +629,7 @@ def _compare_progress(project_id: int, arguments: dict) -> dict:
         db.select(DailyConstructionReport).where(
             DailyConstructionReport.project_id == project_id,
             DailyConstructionReport.reporting_date.in_((first_date, second_date)),
+            DailyConstructionReport.is_current.is_(True),
         )
     ).all()
     by_date = {report.reporting_date: report for report in reports}
@@ -663,7 +666,8 @@ def _compare_progress(project_id: int, arguments: dict) -> dict:
 def _report_progress(project_id: int) -> dict:
     """Condense generated daily reports into a bounded progress digest."""
     base = db.select(DailyConstructionReport).where(
-        DailyConstructionReport.project_id == project_id
+        DailyConstructionReport.project_id == project_id,
+        DailyConstructionReport.is_current.is_(True),
     )
     total = db.session.scalar(db.select(func.count()).select_from(base.subquery()))
     first_date, last_date = db.session.execute(

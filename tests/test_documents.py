@@ -470,7 +470,7 @@ class MigrationTests(unittest.TestCase):
         config = AlembicConfig(str(Path(__file__).resolve().parents[1] / "migrations" / "alembic.ini"))
         config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
         script = ScriptDirectory.from_config(config)
-        self.assertEqual(script.get_heads(), ["b7a1e2c9d410"])
+        self.assertEqual(script.get_heads(), ["c3f8a027b164"])
         self.assertEqual(script.get_revision("1f0a38d746b2").down_revision, "9be43f1862a1")
         self.assertEqual(script.get_revision("9be43f1862a1").down_revision, "8af3c21d7e90")
         revision = script.get_revision("7d2e8f31b4c5")

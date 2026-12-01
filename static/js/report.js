@@ -18,6 +18,7 @@
   const results = $("#report-results");
   const reviewForm = $("#review-form");
   const predictionsBox = $("#workspace-predictions");
+  const runPredictions = $("#run-project-predictions");
   const reportList = $("#report-list");
   const historyBox = $("#history-content");
   const overviewReports = $("#overview-reports");
@@ -134,7 +135,11 @@
     chart: '<path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/>',
     dot: '<circle cx="12" cy="12" r="3"/>',
     doc: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+    error: '<circle cx="12" cy="12" r="10"/><path d="M12 7v6"/><path d="M12 17h.01"/>',
     flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+    strength: '<path d="M6 4v16M18 4v16M3 8h6M3 16h6M15 8h6M15 16h6M6 12h12"/>',
+    material: '<path d="M12 2 3 7l9 5 9-5-9-5z"/><path d="m3 7 0 10 9 5 9-5V7M12 12v10"/>',
   };
   const smallIcon = (name) => {
     const svg = document.createElementNS(SVG, "svg");
@@ -172,30 +177,46 @@
       row.append(badge);
       const info = document.createElement("span");
       info.className = "ov-grow";
-      text(info, "strong", item.description);
-      if (item.report) text(info, "small", ` · ${item.report}`, "ov-ellipsis");
+      if (item.report) {
+        text(info, "strong", item.report, "ov-ellipsis");
+        const label = ({ report_confirmed: "Confirmed", report_updated: "Updated", report_uploaded: "Uploaded" })[item.type] || item.description;
+        text(info, "small", label);
+      } else {
+        text(info, "strong", item.description, "ov-ellipsis");
+      }
       row.append(info);
-      text(row, "time", shortDate(item.time), "muted");
+      const time = text(row, "time", new Date(item.time).toLocaleString("en", {
+        month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      }), "muted");
+      time.dateTime = item.time;
+      time.title = new Date(item.time).toLocaleString();
       historyBox.append(row);
     }
   };
 
   const PREDICTION_CARDS = [
-    ["delay_risk", "Construction Delay Risk",
+    ["delay_risk", "Construction Delay Risk", "clock",
      (r) => `${r.delay_risk} · ${Math.round(r.delay_probability * 100)}%`],
-    ["concrete_strength", "Concrete Strength", (r) => `${r.compressive_strength_mpa.toFixed(2)} MPa`],
-    ["cement_demand", "Cement Demand", (r) => `${r.predicted_consumption_tonnes.toFixed(2)} tonnes`],
+    ["concrete_strength", "Concrete Strength", "strength", (r) => `${r.compressive_strength_mpa.toFixed(2)} MPa`],
+    ["cement_demand", "Cement Demand", "material", (r) => `${r.predicted_consumption_tonnes.toFixed(2)} tonnes`],
   ];
   const renderPredictionSummary = (data) => {
     if (!overviewPredictions) return;
     overviewPredictions.replaceChildren();
     const href = overviewPredictions.dataset.href;
-    for (const [key, title, format] of PREDICTION_CARDS) {
+    for (const [key, title, glyph, format] of PREDICTION_CARDS) {
       const item = data.current.find((entry) => entry.model_key === key);
       const card = document.createElement("a");
       card.className = "ov-card";
       card.href = href;
-      text(card, "span", title, "ov-card-title");
+      const head = document.createElement("span");
+      head.className = "ov-card-head";
+      text(head, "span", title, "ov-card-title");
+      const badge = document.createElement("span");
+      badge.className = "ov-prediction-icon";
+      badge.append(smallIcon(glyph));
+      head.append(badge);
+      card.append(head);
       if (item && item.result) text(card, "strong", format(item.result), "ov-card-value");
       else text(card, "strong", "—", "ov-card-value ov-none");
       if (!item || !item.result) {
@@ -213,12 +234,13 @@
     // never show a result and a missing-information form together.
     const current = data.current;
     if (!current.length) {
-      text(predictionsBox, "p", "Upload and confirm a report to see predictions.", "empty-copy");
+      text(predictionsBox, "p", "Upload documents and generate a daily report to see predictions.", "empty-copy");
       return;
     }
     for (const item of current) {
       const card = document.createElement("article");
       card.className = "prediction-card";
+      if (item.reporting_date) text(card, "p", `${item.reporting_date} · ${item.source_trust === "unverified" ? "Includes unverified OCR" : "Verified sources"}`, "muted");
       const head = document.createElement("div");
       head.className = "prediction-head";
       text(head, "h4", item.model_name);
@@ -307,6 +329,7 @@
     try {
       const data = await api(`/api/projects/${id}/predictions`);
       if (project?.id !== id) return;
+      if (runPredictions) runPredictions.disabled = !data.editable;
       renderPredictions(data);
       renderPredictionSummary(data);
       message(workspaceError, "");
@@ -320,31 +343,110 @@
     }
   };
 
-  const reportRow = (documentItem, withReview) => {
-    const row = document.createElement("div"); row.className = "list-row";
-    const info = document.createElement("span");
-    text(info, "strong", documentItem.name);
-    text(info, "small", `${date(documentItem.created_at)} · ${documentItem.reviewed ? "Confirmed" : "Needs review"}`);
-    row.append(info);
-    if (withReview && !documentItem.reviewed) {
+  runPredictions?.addEventListener("click", async () => {
+    if (!project || runPredictions.disabled) return;
+    runPredictions.disabled = true;
+    message(workspaceError, "");
+    message($("#prediction-run-status"), "Running predictions…");
+    try {
+      const result = await api(`/api/projects/${project.id}/predictions/generate`, json({}));
+      await refreshPredictions();
+      message($("#prediction-run-status"), `Predictions updated for ${result.reporting_date}. Complete any missing information below.`);
+    } catch (failure) {
+      message($("#prediction-run-status"), "");
+      message(workspaceError, failure.message);
+    } finally { runPredictions.disabled = false; }
+  });
+
+  const reportRow = (documentItem) => {
+    const row = document.createElement("div"); row.className = "reports-document";
+    const extension = documentItem.name.split(".").pop().toLowerCase();
+    const type = ["pdf", "jpg", "jpeg", "png"].includes(extension) ? extension.toUpperCase() : "FILE";
+    const typeIcon = document.createElement("span");
+    typeIcon.className = "reports-file-type";
+    typeIcon.append(smallIcon("doc"));
+    text(typeIcon, "span", type);
+    typeIcon.title = `${type} document`;
+    row.append(typeIcon);
+    const link = text(row, "a", documentItem.name, "reports-document-name");
+    link.href = `/api/reports/documents/${documentItem.id}/file`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.title = `Preview ${documentItem.name}`;
+    const status = documentItem.processing_status || "completed";
+    const statusText = ({ completed: "Completed", processing: "Processing", pending: "Pending", failed: "Failed" })[status] || "Unknown";
+    const statusIcon = document.createElement("span");
+    statusIcon.className = `reports-document-status status-${statusText.toLowerCase()}`;
+    statusIcon.title = statusText;
+    statusIcon.setAttribute("role", "img");
+    statusIcon.setAttribute("aria-label", `Processing status: ${statusText}`);
+    statusIcon.append(smallIcon(status === "completed" ? "check" : status === "failed" ? "error" : "clock"));
+    row.append(statusIcon);
+    if ((!documentItem.reporting_date || !documentItem.processing_status) && !documentItem.reviewed) {
       const button = text(row, "button", "Review", "text-button");
       button.type = "button"; button.addEventListener("click", () => openReport(documentItem.id));
     }
     return row;
   };
 
+  const renderReportDocuments = (documents) => {
+    reportList.replaceChildren();
+    if (!documents.length) {
+      text(reportList, "p", "No documents uploaded yet.", "empty-copy");
+      return;
+    }
+    const groups = new Map();
+    for (const item of documents) {
+      const key = item.reporting_date || "";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    const dates = [...groups.keys()].sort((a, b) => b.localeCompare(a));
+    for (const day of dates) {
+      const section = document.createElement("details");
+      section.className = "reports-document-group";
+      const summary = document.createElement("summary");
+      text(summary, "span", day || "Undated");
+      const items = groups.get(day);
+      const unique = new Map();
+      for (const item of items) {
+        const key = item.sha256 ? `hash:${item.sha256}` : `id:${item.id}`;
+        if (!unique.has(key)) unique.set(key, []);
+        unique.get(key).push(item);
+      }
+      text(summary, "small", `${unique.size}`, "reports-group-count");
+      section.append(summary);
+      for (const duplicates of unique.values()) {
+        duplicates.sort((a, b) =>
+          Number(b.processing_status === "completed" || !b.processing_status) - Number(a.processing_status === "completed" || !a.processing_status)
+          || Number(b.reviewed) - Number(a.reviewed) || b.id - a.id
+        );
+        section.append(reportRow(duplicates[0]));
+        if (duplicates.length > 1) {
+          const copies = document.createElement("details");
+          copies.className = "reports-duplicates";
+          text(copies, "summary", `Other identical uploads (${duplicates.length - 1})`);
+          for (const duplicate of duplicates.slice(1)) copies.append(reportRow(duplicate));
+          section.append(copies);
+        }
+      }
+      reportList.append(section);
+    }
+  };
+
   const renderProject = (data) => {
     project = data;
     if (form) form.hidden = !data.editable;
     if (reportList) {
-      reportList.replaceChildren();
-      if (!data.documents.length) text(reportList, "p", "No reports uploaded yet.", "empty-copy");
-      for (const documentItem of data.documents) reportList.append(reportRow(documentItem, true));
+      renderReportDocuments(data.documents);
     }
     if (overviewReports) {
       overviewReports.replaceChildren();
       if (!data.documents.length) text(overviewReports, "p", "No reports uploaded yet.", "empty-copy");
-      for (const documentItem of data.documents.slice(0, 3)) {
+      const recentDocuments = data.documents.slice().sort((a, b) =>
+        b.created_at.localeCompare(a.created_at) || b.id - a.id
+      ).slice(0, 3);
+      for (const documentItem of recentDocuments) {
         const row = document.createElement("div");
         row.className = "ov-report";
         const badge = document.createElement("span");
@@ -356,8 +458,9 @@
         text(info, "strong", documentItem.name, "ov-ellipsis");
         text(info, "small", shortDate(documentItem.created_at), "muted");
         row.append(info);
-        text(row, "span", documentItem.reviewed ? "Confirmed" : "Needs review",
-          `ov-badge ${documentItem.reviewed ? "ok" : "warn"}`);
+        const status = documentItem.processing_status || "completed";
+        const label = ({ completed: "Completed", processing: "Processing", pending: "Pending", failed: "Failed" })[status] || "Unknown";
+        text(row, "span", label, `ov-badge status-${label.toLowerCase()}`);
         overviewReports.append(row);
       }
     }

@@ -35,7 +35,7 @@ class ReportReview(db.Model):
 class DailyConstructionReport(db.Model):
     __tablename__ = "daily_construction_reports"
     __table_args__ = (
-        UniqueConstraint("project_id", "reporting_date", name="uq_daily_report_project_date"),
+        UniqueConstraint("project_id", "reporting_date", "version", name="uq_daily_report_project_date_version"),
         UniqueConstraint("document_id", name="uq_daily_report_document"),
         Index("ix_daily_reports_project_date", "project_id", "reporting_date"),
     )
@@ -45,6 +45,8 @@ class DailyConstructionReport(db.Model):
         db.Integer, ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
     )
     reporting_date = db.Column(Date, nullable=False)
+    version = db.Column(db.Integer, nullable=False, default=1, server_default="1")
+    is_current = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     created_by_id = db.Column(
         db.Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )

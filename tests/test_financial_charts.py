@@ -55,10 +55,18 @@ class ParserTests(unittest.TestCase):
 
 
 class ChartApiTests(DocumentTestCase):
-    def add(self, day, sections, pid=None):
+    def add(self, day, sections, pid=None, estimates=None, version=1, is_current=True):
         pid = pid or self.pid
+
+        def item_payload(item):
+            source = item[2] if len(item) > 2 else 1
+            payload = {"label": item[0], "value": item[1], "source_document_id": source}
+            if len(item) > 3:
+                payload["trust"] = item[3]
+            return payload
+
         with self.app.app_context():
-            name = f"{day}-{pid}.pdf"
+            name = f"{day}-v{version}-{pid}.pdf"
             document = Document(
                 project_id=pid, uploaded_by_id=self.ids["owner"], file_name=name,
                 storage_key=f"{pid}/{name}", content_type="application/pdf", byte_size=10,
@@ -67,9 +75,10 @@ class ChartApiTests(DocumentTestCase):
             db.session.flush()
             db.session.add(DailyConstructionReport(
                 project_id=pid, reporting_date=day, report_text="x", created_by_id=self.ids["owner"],
-                document_id=document.id,
-                fields={"sections": [{"name": n, "items": [
-                    {"label": l, "value": v, "source_document_id": 1} for l, v in items]} for n, items in sections]}))
+                document_id=document.id, version=version, is_current=is_current,
+                fields={"sections": [{"name": n, "items": [item_payload(item) for item in items]}
+                                     for n, items in sections],
+                        "estimates": estimates or []}))
             db.session.commit()
 
     def api(self, query="", pid=None):
@@ -79,13 +88,23 @@ class ChartApiTests(DocumentTestCase):
         data = self.api().json
         self.assertEqual(data["kpis"]["reports"], 0)
         self.assertTrue(all(chart["series"] == [] for chart in data["charts"].values()))
-        self.assertIn("Not enough report data yet", self.client.get(
-            f"/static/js/expenses.js").get_data(as_text=True))
+        page = self.client.get(f"/dashboard/projects/{self.pid}/expenses/")
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn("Verified and unverified report data are displayed separately.", html)
+        self.assertIn("Construction expenses, resources and project progress.", html)
+        self.assertEqual(html.count('class="fa-chart"'), 6)
+        self.assertIn('id="fa-empty-icon"', html)
+        script = self.client.get("/static/js/expenses.js")
+        self.assertIn("Upload daily construction reports to view this trend.", script.get_data(as_text=True))
+        script.close()
 
     def test_new_report_updates_charts_automatically(self):
         self.add(date(2026, 11, 18), [("Workforce", [("Mason", "5")]), ("Materials and quantities", [("Cement", "100 kg")])])
         first = self.api().json
-        self.assertEqual(first["charts"]["labour"]["series"], [{"name": "Mason", "values": [5]}])
+        self.assertEqual(first["charts"]["labour"]["series"][0]["name"], "Mason")
+        self.assertEqual(first["charts"]["labour"]["series"][0]["values"], [5])
+        self.assertEqual(first["charts"]["labour"]["series"][0]["trust"], "verified")
         self.add(date(2026, 11, 19), [("Workforce", [("Mason", "6"), ("Helper", "8")]),
                                       ("Weather", [("Temperature", "30°C")]),
                                       ("Equipment", [("Water Pump", "Operational")])])
@@ -102,6 +121,68 @@ class ChartApiTests(DocumentTestCase):
         self.assertEqual(self.api("?start=2026-11-19").json["kpis"]["reports"], 1)
         self.assertEqual(self.api("?start=bad").status_code, 400)
         self.assertEqual(self.api("?start=2026-12-01&end=2026-11-01").status_code, 400)
+
+    def test_trust_levels_are_separate_and_estimates_are_excluded(self):
+        day = date(2026, 11, 20)
+        self.add(day, [
+            ("Workforce", [
+                ("Mason", "5", 31),
+                ("Mason", "9", 32, "unverified"),
+            ]),
+            ("Materials and quantities", [
+                ("Cement", "100 kg", 31),
+                ("Cement", "900 kg", 32, "unverified"),
+            ]),
+            ("Equipment", [
+                ("Water Pump", "Operational", 31),
+                ("Water Pump", "Needs maintenance", 32, "unverified"),
+            ]),
+            ("Weather", [
+                ("Temperature", "28°C", 31),
+                ("Temperature", "34°C", 32, "unverified"),
+            ]),
+            ("Progress", [
+                ("Progress", "40%", 31),
+                ("Progress", "65%", 32, "unverified"),
+                ("Work", "Completed:\n- Verified task", 31),
+                ("Work", "Completed:\n- Unverified task", 32, "unverified"),
+            ]),
+        ], estimates=[{"label": "Cement", "value": "9999 kg"}])
+
+        data = self.api().json
+        labour = data["charts"]["labour"]["series"]
+        self.assertEqual([(series["trust"], series["values"]) for series in labour],
+                         [("verified", [5]), ("unverified", [9])])
+        self.assertEqual([series["label"] for series in labour],
+                         ["Verified · Mason", "Unverified · Mason"])
+        materials = data["charts"]["material"]["series"]
+        self.assertEqual([(series["trust"], series["values"]) for series in materials],
+                         [("verified", [100.0]), ("unverified", [900.0])])
+        self.assertEqual(data["kpis"]["workforce"], 5)
+        self.assertEqual(data["kpis"]["workforce_by_trust"], {"verified": 5, "unverified": 9})
+        self.assertEqual([(series["trust"], series["values"]) for series in data["charts"]["equipment"]["series"]],
+                         [("verified", [1]), ("unverified", [1])])
+        self.assertEqual([(series["trust"], series["values"]) for series in data["charts"]["weather"]["series"]],
+                         [("verified", [28.0]), ("unverified", [34.0])])
+        self.assertEqual([(series["trust"], series["values"]) for series in data["charts"]["progress"]["series"]],
+                         [("verified", [1]), ("unverified", [1]),
+                          ("verified", [40.0]), ("unverified", [65.0])])
+        provenance = data["provenance"]
+        self.assertEqual({(item["source_document_id"], item["trust"], item["report_date"])
+                          for item in provenance}, {
+                              (31, "verified", day.isoformat()), (32, "unverified", day.isoformat())})
+        self.assertFalse(any("9999" in item["label"] for item in provenance))
+
+    def test_only_current_report_versions_are_included(self):
+        day = date(2026, 11, 21)
+        self.add(day, [("Workforce", [("Mason", "4")])], version=1, is_current=False)
+        self.add(day, [("Workforce", [("Mason", "7")])], version=2, is_current=True)
+
+        data = self.api().json
+        self.assertEqual(data["kpis"]["reports"], 1)
+        self.assertEqual(data["charts"]["labour"]["series"][0]["values"], [7])
+        self.assertEqual(data["provenance"][0]["report_date"], day.isoformat())
+        self.assertEqual(data["provenance"][0]["label"], "Mason")
 
     def test_charts_are_isolated_by_project_and_permission(self):
         self.add(date(2026, 11, 19), [("Workforce", [("Mason", "6")])], pid=self.other_pid)

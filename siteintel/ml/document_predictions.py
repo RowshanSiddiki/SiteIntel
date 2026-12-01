@@ -238,6 +238,23 @@ def generate_for_document(document, user_id, text):
     return records
 
 
+def validated_report_text(fields):
+    """Only structured observed model fields may be used for report predictions."""
+    lines = []
+    for section in fields.get("sections", []):
+        for item in section.get("items", []):
+            label, value = item.get("label"), item.get("value")
+            if (
+                isinstance(label, str) and isinstance(value, str)
+                and item.get("trust") in ("verified", "unverified", None)
+                and _feature(label) is not None
+                and "\n" not in label and "\r" not in label
+                and "\n" not in value and "\r" not in value
+            ):
+                lines.append(f"{label}: {value}")
+    return "\n".join(lines)
+
+
 def generate_for_review(document, user_id, text, original_fields, reviewed_fields, previous_fields):
     corrections = {label: value for label, value in reviewed_fields.items() if value != original_fields[label]}
     changed = {

@@ -2,43 +2,60 @@
 {% from "_icons.html" import icon %}
 {% block title %}Report Builder · {{ project.name }} · SiteIntel{% endblock %}
 {% block section %}
-<section class="builder-toolbar panel">
-  <div>
-    <p class="eyebrow">Daily reporting</p>
-    <h2>Build a site report</h2>
-    <p class="muted">Add the day’s documents, verify the extracted details, and generate one report.</p>
-  </div>
-  <label class="builder-date-label" for="builder-date">Reporting date
-    <input id="builder-date" type="date" value="{{ '' }}">
-  </label>
-</section>
-
-<section class="panel builder-upload-panel">
-  <form id="builder-upload-form" class="builder-upload-form">
-    <label class="builder-dropzone" for="builder-files">
-      <span class="builder-upload-icon">{{ icon("upload", 24) }}</span>
-      <strong>Add site documents</strong>
-      <span>PDF, JPG, or PNG · select multiple files</span>
-      <input id="builder-files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple required>
+<div class="builder-page">
+  <div class="builder-page-head">
+    <h2>Report Builder</h2>
+    <label class="builder-date-label" for="builder-date">Reporting date
+      <input id="builder-date" type="date">
     </label>
-    <button id="builder-upload-button" class="button button-primary" type="submit">Upload documents</button>
-  </form>
-  <progress id="builder-progress" max="100" value="0" hidden></progress>
-  <p id="builder-status" class="muted" role="status" hidden></p>
-  <p id="builder-error" class="form-error" role="alert" hidden></p>
-</section>
-
-<section class="panel">
-  <div class="panel-head builder-section-head">
-    <div><h2>Documents for this date</h2><p id="builder-date-caption" class="muted"></p></div>
-    <button id="builder-generate" class="button button-primary" type="button" disabled>Generate daily report</button>
   </div>
-  <div id="builder-intake"><p class="muted">Choose a reporting date.</p></div>
-</section>
 
-<section class="panel">
-  <div class="panel-head"><h2>Report history</h2></div>
-  <div id="builder-history"><p class="muted">Loading reports…</p></div>
-</section>
+  <section class="panel builder-upload-panel">
+    <form id="builder-upload-form" class="builder-upload-form">
+      <div id="builder-dropzone" class="builder-dropzone">
+        <span class="builder-upload-icon">{{ icon("upload", 28) }}</span>
+        <strong>Drop site documents here</strong>
+        <span>PDF, JPG or PNG</span>
+        <input id="builder-files" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" multiple disabled tabindex="-1" aria-label="Select site documents">
+        <button id="builder-upload-button" class="button button-primary" type="button" disabled>Browse Files</button>
+      </div>
+    </form>
+    <ul id="builder-selected" class="builder-selected" aria-label="Selected documents" hidden></ul>
+    <progress id="builder-progress" max="100" value="0" aria-label="Document upload progress" hidden></progress>
+    <p id="builder-status" class="builder-operation-status" role="status" hidden></p>
+    <p id="builder-error" class="form-error" role="alert" hidden></p>
+    <button id="builder-refresh" class="builder-recovery" type="button" hidden>Retry loading</button>
+    <button id="builder-retry" class="builder-recovery" type="button" hidden>Retry report processing</button>
+    <div class="builder-workflow-actions">
+      <button id="builder-generate" class="button button-primary" type="button" disabled>Generate Daily Report</button>
+      <a class="button builder-predictions-action" href="{{ url_for('dashboard.project_section', project_id=project.id, section='ml-predictions') }}">Run ML Predictions</a>
+    </div>
+    <p class="builder-operation-status">Uploads are processed automatically. Generate again to retry processing or use the existing report.</p>
+  </section>
+
+  <section class="panel builder-reports-panel">
+    <div class="panel-head builder-section-head">
+      <h2>Generated Reports</h2>
+      <a class="builder-ml-link" href="{{ url_for('dashboard.project_section', project_id=project.id, section='ml-predictions') }}" title="Open ML Predictions">
+        {{ icon("chart", 17) }}<span>ML Predictions</span>
+      </a>
+    </div>
+    <div id="builder-history"><p class="empty-copy">Loading reports…</p></div>
+  </section>
+
+  <section class="panel builder-library-panel">
+    <div class="panel-head builder-section-head"><h2>Uploaded Documents</h2></div>
+    <div id="builder-intake"><p class="empty-copy">Loading documents…</p></div>
+  </section>
+</div>
+<template id="builder-icon-document">{{ icon("file-text", 18) }}</template>
+<template id="builder-icon-preview">{{ icon("eye", 18) }}</template>
+<template id="builder-icon-download">{{ icon("download", 18) }}</template>
+<template id="builder-icon-check">{{ icon("check", 14) }}</template>
+<template id="builder-icon-clock">{{ icon("clock", 14) }}</template>
+<template id="builder-icon-error">{{ icon("x", 14) }}</template>
 {% endblock %}
-{% block page_scripts %}<script defer src="{{ url_for('static', filename='js/report_builder.js', v='20261119-4') }}"></script>{% endblock %}
+{% block page_scripts %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/report-builder.css', v='20261202-actions') }}">
+<script defer src="{{ url_for('static', filename='js/report_builder.js', v='20261202-actions') }}"></script>
+{% endblock %}

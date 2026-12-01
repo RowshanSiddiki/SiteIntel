@@ -24,6 +24,7 @@ from siteintel.ml.models import DocumentPrediction
 from siteintel.projects import Document, get_accessible_project
 from siteintel.reports import reports_bp
 from siteintel.reports import builder as report_builder
+from siteintel.reports import automation
 from siteintel.reports.extraction import extract_report_fields
 from siteintel.reports.models import DailyConstructionReport, ReportReview
 from siteintel.reports.ocr import PDFProcessingError
@@ -85,10 +86,42 @@ def _report_response(report: dict[str, Any]):
             "extracted_text": report["extracted_text"],
             "extracted_information": {"report": report["fields"]},
             "ocr": report.get("ocr", {}),
+            "document_type": report.get("document_type", "unknown"),
         }
     if "project_id" in report:
         response.update(project_id=report["project_id"], document_id=report["document_id"])
     return jsonify(response)
+
+
+def _failed_upload(project, upload, report_id, path, reporting_date, upload_hash, code, message, status):
+    """Keep the original reachable even when OCR fails."""
+    user_id = int(current_user.get_id())
+    try:
+        save_report_record(str(user_id), report_id, {
+            "report_id": report_id, "user_id": str(user_id), "image_filename": path.name,
+            "extracted_text": "", "fields": {}, "ocr": {},
+        })
+        document_id = None
+        if project is not None:
+            document = Document(
+                project_id=project.id, uploaded_by_id=user_id,
+                file_name=(secure_filename(upload.filename or "") or "report")[:255],
+                storage_key=f"{user_id}/{report_id}.json",
+                content_type="application/pdf" if path.suffix == ".pdf" else
+                    ("image/jpeg" if path.suffix == ".jpg" else "image/png"),
+                byte_size=path.stat().st_size, sha256=upload_hash,
+                reporting_date=reporting_date, processing_status="failed",
+                processing_error=message,
+            )
+            db.session.add(document)
+            db.session.commit()
+            document_id = document.id
+        return jsonify({"error": {"code": code, "message": message},
+                        "document_id": document_id, "report_id": report_id}), status
+    except (OSError, SQLAlchemyError):
+        db.session.rollback()
+        logger.exception("Could not save failed extraction metadata")
+        return _error("storage_error", "The original was stored but its metadata could not be saved.", 500)
 
 
 @reports_bp.post("/extract")
@@ -134,6 +167,8 @@ def extract_report():
         if existing:
             if existing.project_id != project.id or existing.sha256 != upload_hash:
                 return _error("upload_conflict", "This upload identifier was already used for a different file.", 409)
+            if existing.processing_status == "failed":
+                return _error("processing_failed", "The original was saved; retry processing.", 409)
             try:
                 saved = _document_report(existing)
             except (OSError, UnicodeError, json.JSONDecodeError):
@@ -160,28 +195,25 @@ def extract_report():
         ocr_result = _extract_uploaded_document(image_path, is_pdf=is_pdf)
     except PDFProcessingError:
         logger.exception("PDF processing failed")
-        image_path.unlink(missing_ok=True)
-        return _error("invalid_pdf", "The PDF could not be processed; use an unencrypted PDF of at most 20 pages.", 422)
+        return _failed_upload(project, upload, report_id, image_path, reporting_date, upload_hash,
+                              "invalid_pdf", "The PDF could not be processed; use an unencrypted PDF of at most 20 pages.", 422)
     except HandwritingOcrError:
         logger.exception("Configured handwriting OCR could not process an uploaded report")
-        image_path.unlink(missing_ok=True)
-        return _error(
+        return _failed_upload(project, upload, report_id, image_path, reporting_date, upload_hash,
             "handwriting_ocr_unavailable",
             "Handwriting recognition could not process this document. Try again or review the source manually.",
             503,
         )
     except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError):
         logger.exception("Tesseract OCR failed for an uploaded report")
-        image_path.unlink(missing_ok=True)
-        return _error(
+        return _failed_upload(project, upload, report_id, image_path, reporting_date, upload_hash,
             "ocr_unavailable",
             "Local OCR could not process this image. Check the Tesseract installation and try again.",
             503,
         )
     except (OSError, Image.DecompressionBombError):
         logger.exception("Image processing failed for an uploaded report")
-        image_path.unlink(missing_ok=True)
-        return _error(
+        return _failed_upload(project, upload, report_id, image_path, reporting_date, upload_hash,
             "image_processing_failed",
             "The image could not be processed. Upload a clear JPG or PNG image.",
             422,
@@ -397,7 +429,9 @@ def handle_upload_too_large(exception: RequestEntityTooLarge):
     )
     return _error(
         "image_too_large",
-        "The image exceeds the maximum upload size.",
+        "The selected files exceed the maximum total upload size."
+        if request.path.endswith("/builder/upload")
+        else "The image exceeds the maximum upload size.",
         413,
     )
 
@@ -420,6 +454,8 @@ def _report_url_values(project_id: int, report: DailyConstructionReport):
     return {
         "id": report.id,
         "reporting_date": report.reporting_date.isoformat(),
+        "version": report.version,
+        "is_current": report.is_current,
         "project_name": report.generated_document.project.name,
         "document_id": report.document_id,
         "document_name": report.generated_document.file_name,
@@ -472,6 +508,9 @@ def report_builder_intake(project_id: int):
                 "uploaded_at": document.created_at.isoformat() if document.created_at else None,
                 "fields": {**report["fields"], **(review.fields if review else {})},
                 "ocr": report.get("ocr", {}),
+                "document_type": report.get("document_type", "unknown"),
+                "processing_status": document.processing_status or "completed",
+                "processing_error": document.processing_error,
                 "reviewed": review is not None,
                 "review_id": review.id if review else None,
                 "view_url": f"/api/reports/documents/{document.id}/file",
@@ -488,6 +527,77 @@ def report_builder_intake(project_id: int):
     })
 
 
+@reports_bp.post("/projects/<int:project_id>/builder/upload")
+@require_authenticated_api
+def automatic_upload(project_id):
+    if _builder_project(project_id, "editor") is None:
+        return _error("project_not_found", "Project not found or not editable.", 404)
+    reporting_date = _parse_reporting_date(request.form.get("reporting_date"))
+    uploads = request.files.getlist("files")
+    if reporting_date is None or not uploads or any(not item.filename for item in uploads):
+        return _error("invalid_upload", "Choose a reporting date and documents.", 400)
+    try:
+        ids = automation.store_uploads(project_id, int(current_user.get_id()), reporting_date, uploads)
+        for document_id in dict.fromkeys(ids):
+            automation.process_source(document_id, _extract_uploaded_document)
+        return _automatic_finish(project_id, reporting_date)
+    except InvalidReportImage as error:
+        db.session.rollback()
+        return _error("invalid_image", str(error), 400)
+    except (OSError, SQLAlchemyError):
+        db.session.rollback()
+        logger.exception("Could not save uploaded report documents")
+        return _error("storage_error", "Documents could not be saved or processed.", 500)
+
+
+def _automatic_finish(project_id, reporting_date):
+    try:
+        report, created, prediction_status = automation.generate(project_id, reporting_date, int(current_user.get_id()))
+    except ValueError as error:
+        return _error("processing_incomplete", str(error), 409)
+    except (OSError, SQLAlchemyError, knowledge_storage.InvalidDocument):
+        db.session.rollback()
+        logger.exception("Automatic report generation failed")
+        return _error("report_generation_failed", "Report generation failed. Retry processing.", 500)
+    values = _report_url_values(project_id, report)
+    return jsonify({
+        "report": values, "created": created, "url": values["url"],
+        "download_url": values["download_url"], "index_status": values["processing_status"],
+        "prediction_status": prediction_status,
+    }), 201
+
+
+@reports_bp.post("/projects/<int:project_id>/builder/retry")
+@require_authenticated_api
+def retry_automatic_report(project_id):
+    if _builder_project(project_id, "editor") is None:
+        return _error("project_not_found", "Project not found or not editable.", 404)
+    payload = request.get_json(silent=True) or {}
+    reporting_date = _parse_reporting_date(payload.get("reporting_date"))
+    if reporting_date is None:
+        return _error("invalid_reporting_date", "Choose a valid reporting date.", 400)
+    documents = db.session.scalars(db.select(Document).where(
+        Document.project_id == project_id, Document.category.is_(None),
+        Document.reporting_date == reporting_date,
+        Document.processing_status.in_(("pending", "failed", "processing")),
+    ).order_by(Document.id)).all()
+    for document in documents:
+        automation.process_source(document.id, _extract_uploaded_document)
+    return _automatic_finish(project_id, reporting_date)
+
+
+@reports_bp.post("/documents/<int:document_id>/retry")
+@require_authenticated_api
+def retry_source_document(document_id):
+    document = _project_document(document_id, "editor")
+    if document is None:
+        return _error("report_not_found", "Report not found or not editable.", 404)
+    status = automation.process_source(document_id, _extract_uploaded_document)
+    if status != "completed":
+        return _error("processing_failed", "Extraction did not complete; the original is saved.", 409)
+    return jsonify({"document_id": document_id, "processing_status": status})
+
+
 @reports_bp.get("/projects/<int:project_id>/builder/reports")
 @require_authenticated_api
 def report_builder_history(project_id: int):
@@ -496,7 +606,7 @@ def report_builder_history(project_id: int):
     reports = db.session.scalars(
         db.select(DailyConstructionReport)
         .where(DailyConstructionReport.project_id == project_id)
-        .order_by(DailyConstructionReport.reporting_date.desc())
+        .order_by(DailyConstructionReport.reporting_date.desc(), DailyConstructionReport.version.desc())
     ).all()
     return jsonify({
         "reports": [_report_url_values(project_id, report) for report in reports],
@@ -514,186 +624,7 @@ def generate_daily_report(project_id: int):
     if reporting_date is None:
         return _error("invalid_reporting_date", "Choose a valid reporting date.", 400)
 
-    source_documents = db.session.scalars(
-        db.select(Document)
-        .where(
-            Document.project_id == project_id,
-            Document.category.is_(None),
-            Document.reporting_date == reporting_date,
-        )
-        .order_by(Document.created_at, Document.id)
-    ).all()
-    if not source_documents:
-        return _error("no_source_documents", "Upload source documents for this date first.", 409)
-
-    reviews = db.session.scalars(
-        db.select(ReportReview)
-        .where(ReportReview.document_id.in_([item.id for item in source_documents]))
-        .order_by(ReportReview.id)
-    ).all()
-    reviewed = {review.document_id: review for review in reviews}
-    missing_reviews = [
-        item.file_name for item in source_documents if item.id not in reviewed
-    ]
-    if missing_reviews:
-        return jsonify({
-            "error": {
-                "code": "review_required",
-                "message": "Review each uploaded document before generating the report.",
-                "documents": missing_reviews,
-            }
-        }), 409
-
-    try:
-        fields, report_text = report_builder.assemble_report(
-            project,
-            reporting_date,
-            [
-                (document, reviewed[document.id].fields)
-                for document in source_documents
-            ],
-        )
-        existing = db.session.scalar(
-            db.select(DailyConstructionReport)
-            .where(
-                DailyConstructionReport.project_id == project_id,
-                DailyConstructionReport.reporting_date == reporting_date,
-            )
-            .with_for_update()
-        )
-        unchanged_report = existing and existing.report_text == report_text and {
-            item.id for item in existing.source_documents
-        } == {item.id for item in source_documents}
-        if unchanged_report:
-            index_status = process_document(existing.document_id)
-            report = existing
-            should_generate_predictions = db.session.scalar(
-                db.select(DocumentPrediction.id)
-                .where(DocumentPrediction.document_id == report.document_id)
-                .limit(1)
-            ) is None
-        else:
-            should_generate_predictions = True
-            pdf_data = report_builder.make_report_pdf(report_text)
-            stored = knowledge_storage.save_pdf_bytes(pdf_data, project_id)
-            old_storage_key = None
-            if existing is None:
-                generated_document = Document(
-                    project_id=project_id,
-                    uploaded_by_id=int(current_user.get_id()),
-                    file_name=f"Daily Construction Report - {reporting_date.isoformat()}.pdf",
-                    storage_key=stored.storage_key,
-                    content_type="application/pdf",
-                    byte_size=stored.byte_size,
-                    sha256=stored.sha256,
-                    category="other",
-                    processing_status="pending",
-                    reporting_date=reporting_date,
-                )
-                db.session.add(generated_document)
-                db.session.flush()
-                report = DailyConstructionReport(
-                    project_id=project_id,
-                    reporting_date=reporting_date,
-                    created_by_id=int(current_user.get_id()),
-                    document_id=generated_document.id,
-                    fields=fields,
-                    report_text=report_text,
-                    source_documents=source_documents,
-                )
-                db.session.add(report)
-            else:
-                report = existing
-                generated_document = report.generated_document
-                old_storage_key = generated_document.storage_key
-                generated_document.storage_key = stored.storage_key
-                generated_document.file_name = f"Daily Construction Report - {reporting_date.isoformat()}.pdf"
-                generated_document.byte_size = stored.byte_size
-                generated_document.sha256 = stored.sha256
-                generated_document.processing_status = "pending"
-                generated_document.processing_error = None
-                generated_document.processed_at = None
-                report.fields = fields
-                report.report_text = report_text
-                report.source_documents = source_documents
-
-            extracted_fields = extract_report_fields(report_text)
-            review = db.session.scalar(
-                db.select(ReportReview)
-                .where(ReportReview.document_id == report.document_id)
-                .order_by(ReportReview.id.desc())
-                .limit(1)
-            )
-            if review is None:
-                db.session.add(ReportReview(
-                    document_id=report.document_id,
-                    reviewed_by_id=int(current_user.get_id()),
-                    fields=extracted_fields,
-                ))
-            else:
-                review.reviewed_by_id = int(current_user.get_id())
-                review.fields = extracted_fields
-            db.session.commit()
-            if old_storage_key:
-                knowledge_storage.delete_file(old_storage_key, project_id)
-            index_status = process_document(report.document_id, force=True)
-
-        prediction_status = "completed"
-        try:
-            generated_document = report.generated_document
-            generated_review = db.session.scalar(
-                db.select(ReportReview)
-                .where(ReportReview.document_id == generated_document.id)
-                .order_by(ReportReview.id.desc())
-                .limit(1)
-            )
-            if should_generate_predictions and generated_review is not None:
-                predictions = generate_for_review(
-                    generated_document,
-                    int(current_user.get_id()),
-                    report.report_text,
-                    generated_review.fields,
-                    generated_review.fields,
-                    generated_review.fields,
-                )
-                from siteintel.ml.document_predictions import set_current
-
-                for prediction in predictions:
-                    set_current(prediction)
-                db.session.commit()
-        except SQLAlchemyError:
-            db.session.rollback()
-            logger.exception("Could not create ML predictions for daily report %s", report.id)
-            prediction_status = "failed"
-        except Exception:
-            db.session.rollback()
-            logger.exception("Unexpected error while creating predictions for daily report %s", report.id)
-            prediction_status = "failed"
-
-    except (knowledge_storage.InvalidDocument, OSError):
-        db.session.rollback()
-        logger.exception("Could not create daily construction report")
-        return _error("report_generation_failed", "The report could not be generated. Try again.", 500)
-    except SQLAlchemyError:
-        db.session.rollback()
-        logger.exception("Could not save daily construction report")
-        return _error("report_storage_failed", "The report could not be saved. Try again.", 500)
-    except Exception:
-        db.session.rollback()
-        logger.exception("Unexpected error while generating daily construction report")
-        return _error("report_generation_failed", "The report could not be generated. Try again.", 500)
-
-    report_url = f"/dashboard/projects/{project_id}/report-builder/{report.id}/"
-    return jsonify({
-        "report": _report_url_values(project_id, report),
-        "url": report_url,
-        "download_url": f"/api/reports/projects/{project_id}/builder/reports/{report.id}/file",
-        "predictions_url": f"/dashboard/projects/{project_id}/ml-predictions/",
-        "assistant_url": f"/dashboard/projects/{project_id}/document-assistant/?q="
-                         "What work was completed in this daily construction report?",
-        "index_status": index_status,
-        "prediction_status": prediction_status,
-    }), 201
+    return _automatic_finish(project_id, reporting_date)
 
 
 def _daily_report_or_404(project_id: int, report_id: int):

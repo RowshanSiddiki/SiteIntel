@@ -1,34 +1,39 @@
 {% extends "project/base.html" %}
+{% from "_icons.html" import icon %}
 {% block section %}
 {% set kpis = finance_data.kpis %}
 {% set charts = finance_data.charts %}
 <div id="expenses-module">
   <script type="application/json" id="finance-chart-data">{{ finance_data|tojson }}</script>
   <header class="fa-head">
-    <div><p class="fa-eyebrow">Expenses &amp; Bills</p>
-      <p class="fa-range">{% if finance_data.range.start %}{{ finance_data.range.start }} – {{ finance_data.range.end }}{% else %}No confirmed reports yet{% endif %}</p></div>
+    <div>
+      <h2>Expenses &amp; Bills</h2>
+      <p class="fa-subtitle">Construction expenses, resources and project progress.</p>
+    </div>
     <form class="fa-filter" method="get" aria-label="Date range">
-      <input type="date" name="start" value="{{ request.args.get('start', '') }}" aria-label="From date">
-      <input type="date" name="end" value="{{ request.args.get('end', '') }}" aria-label="To date">
-      <button class="button button-secondary button-small">Apply</button>
+      <label>From <input type="date" name="start" value="{{ request.args.get('start', '') }}" aria-label="From date"></label>
+      <label>To <input type="date" name="end" value="{{ request.args.get('end', '') }}" aria-label="To date"></label>
+      <button class="button button-primary button-small" type="submit">Apply</button>
     </form>
   </header>
 
   <div class="fa-kpis">
-    <div class="fa-kpi fa-lime"><span>Daily reports</span><strong>{{ kpis.reports }}</strong></div>
-    <div class="fa-kpi fa-blue"><span>Recorded expenses</span><strong>{% if kpis.expenses is not none %}{{ kpis.expense_unit }} {{ "{:,.0f}".format(kpis.expenses) }}{% else %}—{% endif %}</strong></div>
-    <div class="fa-kpi fa-orange"><span>Latest workforce</span><strong>{{ kpis.workforce if kpis.workforce is not none else '—' }}</strong></div>
-    <div class="fa-kpi fa-purple"><span>Activities completed</span><strong>{{ kpis.activities if kpis.activities is not none else '—' }}</strong></div>
+    <div class="fa-kpi"><div class="fa-kpi-head"><span>Daily Reports</span><span class="fa-kpi-icon">{{ icon("file-text", 18) }}</span></div><strong>{{ kpis.reports }}</strong><small>Current reports in range</small></div>
+    <div class="fa-kpi"><div class="fa-kpi-head"><span>Recorded Expenses</span><span class="fa-kpi-icon">{{ icon("wallet", 18) }}</span></div><strong>{% if kpis.expenses is not none %}{{ kpis.expense_unit }} {{ "{:,.0f}".format(kpis.expenses) }}{% else %}—{% endif %}</strong><small>Verified expenses</small></div>
+    <div class="fa-kpi"><div class="fa-kpi-head"><span>Latest Workforce</span><span class="fa-kpi-icon">{{ icon("user", 18) }}</span></div><strong>{{ kpis.workforce if kpis.workforce is not none else '—' }}</strong><small>Verified workers</small></div>
+    <div class="fa-kpi"><div class="fa-kpi-head"><span>Activities Completed</span><span class="fa-kpi-icon">{{ icon("check", 18) }}</span></div><strong>{{ kpis.activities if kpis.activities is not none else '—' }}</strong><small>Verified activities in range</small></div>
   </div>
 
+  <p class="fa-trust">{{ icon("file-search", 16) }} Verified and unverified report data are displayed separately.</p>
   <div class="fa-grid">
-    <section class="fa-card fa-w8"><h2>Daily Expense Trend</h2><div class="fa-chart" data-chart="expense" data-type="area"></div></section>
-    <section class="fa-card fa-w4"><h2>Labour Distribution</h2><div class="fa-chart" data-chart="labour" data-type="stack"></div></section>
-    <section class="fa-card fa-w4"><h2>Material Usage</h2><div class="fa-chart" data-chart="material" data-type="bars"></div></section>
-    <section class="fa-card fa-w4"><h2>Construction Progress</h2><div class="fa-chart" data-chart="progress" data-type="combo"></div></section>
-    <section class="fa-card fa-w4"><h2>Equipment Usage</h2><div class="fa-chart" data-chart="equipment" data-type="stack"></div></section>
-    <section class="fa-card fa-w12"><h2>Weather Trend</h2><div class="fa-chart" data-chart="weather" data-type="combo"></div></section>
+    <section class="fa-card"><h2>Daily Expense Trend</h2><div class="fa-chart" data-chart="expense" data-type="area"></div></section>
+    <section class="fa-card"><h2>Labour Distribution</h2><div class="fa-chart" data-chart="labour" data-type="stack"></div></section>
+    <section class="fa-card"><h2>Material Usage</h2><div class="fa-chart" data-chart="material" data-type="bars"></div></section>
+    <section class="fa-card"><h2>Construction Progress</h2><div class="fa-chart" data-chart="progress" data-type="combo"></div></section>
+    <section class="fa-card"><h2>Equipment Usage</h2><div class="fa-chart" data-chart="equipment" data-type="stack"></div></section>
+    <section class="fa-card"><h2>Weather Trend</h2><div class="fa-chart" data-chart="weather" data-type="combo"></div></section>
   </div>
+  <template id="fa-empty-icon">{{ icon("chart", 23) }}</template>
 
   {% if finance_pending %}
   <details class="fa-review">
@@ -46,4 +51,4 @@
   {% endif %}
 </div>
 {% endblock %}
-{% block page_scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='css/expenses.css', v='20261201-light') }}"><script defer src="{{ url_for('static', filename='js/expenses.js', v='20261201-light') }}"></script>{% endblock %}
+{% block page_scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='css/expenses.css', v='20261202-analytics') }}"><script defer src="{{ url_for('static', filename='js/expenses.js', v='20261202-analytics') }}"></script>{% endblock %}

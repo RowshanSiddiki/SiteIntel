@@ -128,6 +128,16 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'id="agent-form"', response.data)
         self.assertIn(b'id="agent-conversations"', response.data)
+        self.assertIn(b'id="agent-history"', response.data)
+        self.assertIn(b'aria-label="Send message"', response.data)
+        self.assertIn(b"Shift + Enter", response.data)
+        self.assertIn(b"Read-only", response.data)
+        self.assertIn(b"vendor/marked/marked.min.js", response.data)
+        self.assertIn(b"vendor/dompurify/purify.min.js", response.data)
+        for path in ("/static/vendor/marked/marked.min.js", "/static/vendor/dompurify/purify.min.js"):
+            asset = self.client.get(path)
+            self.assertEqual(asset.status_code, 200)
+            asset.close()
 
     def test_groq_compatible_tool_response_is_parsed_as_structured_arguments(self):
         class FakeResponse:

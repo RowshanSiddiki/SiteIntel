@@ -292,6 +292,29 @@ data is sent to a remote language model by this feature. Generated insights requ
 Use Document Assistant for PDFs and Report Builder for image-based source
 reports; generated reports are indexed by the same RAG pipeline.
 
+### Automatic daily reports
+
+Report Builder accepts PDF, JPG and PNG files for a selected reporting date.
+It stores the original files first, extracts them without requiring review, and
+generates a report after all files for that date have processed successfully.
+Failed files remain available for preview and retry. Duplicate file content
+within the same project and date is reused. Adding new source documents creates
+a numbered report version; previous PDFs remain available in Reports.
+
+Extracted OCR values are unverified unless a human has reviewed the source.
+Analytics separates verified and unverified series. Only average temperature
+and weather risk can be estimated, using respectively the mean and mode of at
+least three earlier human-reviewed records from the same project. Estimates
+are labeled separately and are excluded from factual charts and ML inputs.
+Clearly identified invoice totals and daily-report expenses may appear in a
+separate unverified series; confirmed finance figures remain separate.
+Quotation totals and payment schedules are not treated as actual expenses.
+
+Processing runs during the upload request; this deployment has no background
+job queue. If processing is interrupted, use Retry processing to resume from
+the saved originals. The versioning migration must be applied before using this
+workflow.
+
 Back up the database and run `flask --app siteintel:create_app db upgrade`.
 Then run `flask --app siteintel:create_app finance-backfill` once to extract
 reviewable figures from previously indexed documents. Newly processed or
@@ -352,6 +375,11 @@ predictions, expense and bill summaries, and daily-report progress comparisons.
 The project-summary tool gathers these records for a grounded narrative. The
 agent never runs or retrains ML models. It does not expose record creation,
 editing, deletion, SQL, or shell tools, so it cannot change project data.
+
+Agent answers render Markdown locally using Marked 18.4.0 and DOMPurify 3.5.0
+in `static/vendor/`. Sanitization strips unsafe markup and images before
+display; the bundled licenses are in the same directories. Source links remain
+available alongside the project-data details.
 
 The agent API is under `/api/projects/<id>/agent/`: `GET /conversations`,
 `GET /conversations/<conversation_id>`, and `POST /chat`. It uses the existing

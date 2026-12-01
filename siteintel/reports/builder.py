@@ -29,21 +29,32 @@ def assemble_report(
     project: Project,
     reporting_date: date,
     sources: Iterable[tuple[Document, dict[str, str]]],
+    *,
+    trust_by_document: dict[int, str] | None = None,
 ) -> tuple[dict, str]:
     grouped: dict[str, list[dict]] = {}
     source_rows = []
-    seen = set()
+    seen = {}
     for document, fields in sources:
         source_rows.append({"document_id": document.id, "file_name": document.file_name})
         for label, value in fields.items():
             item = (label.strip(), value.strip(), document.id)
-            if not item[0] or not item[1] or item in seen:
+            if not item[0] or not item[1]:
                 continue
-            seen.add(item)
-            grouped.setdefault(_section(item[0]), []).append({
+            trust = trust_by_document[document.id] if trust_by_document is not None else "verified"
+            key = (" ".join(item[0].casefold().split()), " ".join(item[1].casefold().split()), trust)
+            if key in seen:
+                seen[key].setdefault("additional_sources", []).append({
+                    "document_id": document.id, "file_name": document.file_name,
+                })
+                continue
+            row = {
                 "label": item[0], "value": item[1], "source_document_id": document.id,
                 "source_name": document.file_name,
-            })
+                **({"trust": trust_by_document[document.id]} if trust_by_document is not None else {}),
+            }
+            seen[key] = row
+            grouped.setdefault(_section(item[0]), []).append(row)
 
     fields = {
         "sections": [
@@ -62,7 +73,10 @@ def assemble_report(
         lines.extend(["", section["name"].upper()])
         for item in section["items"]:
             lines.append(f"{item['label']}: {item['value']}")
-            lines.append(f"Source: {item['source_name']}")
+            status = f" ({item['trust']})" if "trust" in item else ""
+            lines.append(f"Source: {item['source_name']}{status}")
+            for source in item.get("additional_sources", []):
+                lines.append(f"Source: {source['file_name']}{status}")
     lines.extend(["", "SOURCE DOCUMENTS"])
     lines.extend(f"- {source['file_name']}" for source in source_rows)
     report_text = "\n".join(lines)

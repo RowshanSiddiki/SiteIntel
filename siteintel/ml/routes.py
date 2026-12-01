@@ -7,7 +7,10 @@ from flask_login import current_user
 from sqlalchemy.exc import IntegrityError
 
 from siteintel.extensions import db
-from siteintel.ml.document_predictions import MODELS, complete_prediction, create_prediction, serialize, set_current
+from siteintel.ml.document_predictions import (
+    MODELS, complete_prediction, create_prediction, ocr_inputs, serialize, set_current,
+    validated_report_text,
+)
 from siteintel.ml.models import DocumentPrediction, PredictionHead
 from siteintel.ml.model_registry import ModelArtifactError
 from siteintel.ml.predictors import (
@@ -25,7 +28,7 @@ from siteintel.projects import (
     get_accessible_project,
     get_owned_project,
 )
-from siteintel.reports.models import ReportReview
+from siteintel.reports.models import DailyConstructionReport, ReportReview
 
 
 ml_bp = Blueprint("ml", __name__, url_prefix="/api")
@@ -186,6 +189,36 @@ def _current_per_model(records):
     return [chosen[key] for key in reversed(list(MODELS)) if key in chosen]
 
 
+def _latest_eligible_report(project_id):
+    report = db.session.scalar(
+        db.select(DailyConstructionReport).where(
+            DailyConstructionReport.project_id == project_id,
+            DailyConstructionReport.is_current.is_(True),
+        ).order_by(DailyConstructionReport.reporting_date.desc(), DailyConstructionReport.id.desc())
+    )
+    if report is None:
+        return None
+    sources = db.session.scalars(db.select(Document).where(
+        Document.project_id == project_id, Document.category.is_(None),
+        Document.reporting_date == report.reporting_date,
+    )).all()
+    if not sources or {item.id for item in sources} != {item.id for item in report.source_documents} or any(
+        document.processing_status not in (None, "completed") for document in sources
+    ):
+        return None
+    return report
+
+
+def _safe_report_prediction(record, report):
+    expected, _ = ocr_inputs(record.model_key, validated_report_text(report.fields))
+    for feature, item in record.inputs.items():
+        if item.get("source") == "manual":
+            continue
+        if item.get("source") != "ocr" or feature not in expected or item.get("value") != expected[feature]["value"]:
+            return False
+    return True
+
+
 @ml_bp.get("/projects/<int:project_id>/predictions")
 @require_authenticated_api
 def project_predictions(project_id):
@@ -203,12 +236,80 @@ def project_predictions(project_id):
             Document.project_id == project_id
         ).order_by(DocumentPrediction.id.desc())
     ).all()
+    report = _latest_eligible_report(project_id)
+    if report is not None:
+        generated = db.session.scalars(
+            db.select(DocumentPrediction).join(PredictionHead, PredictionHead.prediction_id == DocumentPrediction.id)
+            .where(DocumentPrediction.document_id == report.document_id)
+            .order_by(DocumentPrediction.id.desc())
+        ).all()
+        generated = [item for item in generated if _safe_report_prediction(item, report)]
+        current = _current_per_model(generated)
+    else:
+        has_report = db.session.scalar(db.select(db.exists().where(
+            DailyConstructionReport.project_id == project_id,
+            DailyConstructionReport.is_current.is_(True),
+        )))
+        current = [] if has_report else _current_per_model(records)
+    current_data = [serialize(record) for record in current]
+    if report:
+        for item in current_data:
+            item["reporting_date"] = report.reporting_date.isoformat()
+            item["source_trust"] = (
+                "unverified" if any(
+                    entry.get("trust") == "unverified"
+                    for section in report.fields.get("sections", [])
+                    for entry in section.get("items", [])
+                ) else "verified"
+            )
     return jsonify({
         "predictions": [serialize(record) for record in records],
-        "current": [serialize(record) for record in _current_per_model(records)],
+        "current": current_data,
         "history": [serialize(record) for record in history],
         "editable": get_accessible_project(user_id, project_id, "editor") is not None,
     })
+
+
+@ml_bp.post("/projects/<int:project_id>/predictions/generate")
+@require_authenticated_api
+def generate_project_predictions(project_id):
+    user_id = int(current_user.get_id())
+    if get_accessible_project(user_id, project_id, "editor") is None:
+        return _error("project_not_found", "Project not found or not editable.", 404)
+    try:
+        db.session.execute(db.select(Project.id).where(Project.id == project_id).with_for_update()).scalar_one()
+        report = _latest_eligible_report(project_id)
+        if report is None:
+            db.session.rollback()
+            return _error("no_eligible_report", "No current report with successfully processed source documents is available.", 409)
+        text = validated_report_text(report.fields)
+        db.session.execute(db.select(Document.id).where(Document.id == report.document_id).with_for_update()).scalar_one()
+        for model_key in MODELS:
+            inputs, missing = ocr_inputs(model_key, text)
+            head = db.session.get(PredictionHead, (report.document_id, model_key))
+            if head:
+                for feature, item in head.prediction.inputs.items():
+                    if item.get("source") == "manual" and feature in missing:
+                        inputs[feature] = item
+                        missing.pop(feature)
+            record = create_prediction(report.generated_document, user_id, model_key, inputs, missing)
+            set_current(record)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        logger.exception("Concurrent prediction generation")
+        return _error("prediction_conflict", "Predictions changed. Refresh and try again.", 409)
+    return jsonify({"reporting_date": report.reporting_date.isoformat(), "report_id": report.id})
+
+
+def _generated_prediction_is_eligible(record):
+    generated = db.session.scalar(db.select(DailyConstructionReport).where(
+        DailyConstructionReport.document_id == record.document_id
+    ))
+    if generated is None:
+        return True
+    report = _latest_eligible_report(record.document.project_id)
+    return report is not None and report.id == generated.id and _safe_report_prediction(record, report)
 
 
 @ml_bp.patch("/projects/<int:project_id>")
@@ -309,6 +410,9 @@ def project_details(project_id):
         "documents": [{
             "id": document.id, "name": document.file_name,
             "created_at": document.created_at.isoformat(), "reviewed": document.id in reviewed,
+            "reporting_date": document.reporting_date.isoformat() if document.reporting_date else None,
+            "processing_status": document.processing_status,
+            "sha256": document.sha256,
         } for document in documents],
         "records": [{
             "title": record.title, "date": record.work_date.isoformat(),
@@ -329,6 +433,8 @@ def complete_document_prediction(prediction_id):
     user_id = int(current_user.get_id())
     if record is None or get_accessible_project(user_id, record.document.project_id, "editor") is None:
         return _error("prediction_not_found", "Prediction not found or not editable.", 404)
+    if not _generated_prediction_is_eligible(record):
+        return _error("ineligible_prediction", "Run predictions again using the latest eligible report.", 409)
     if record.status != "missing_information":
         return _error("invalid_status", "This prediction does not need additional information.", 400)
     values, error = _request_values()
@@ -359,6 +465,8 @@ def rerun_document_prediction(prediction_id):
     user_id = int(current_user.get_id())
     if record is None or get_accessible_project(user_id, record.document.project_id, "editor") is None:
         return _error("prediction_not_found", "Prediction not found or not editable.", 404)
+    if not _generated_prediction_is_eligible(record):
+        return _error("ineligible_prediction", "Run predictions again using the latest eligible report.", 409)
     if record.missing:
         return _error("invalid_status", "Complete the missing information first.", 400)
     db.session.execute(db.select(Document.id).where(Document.id == record.document_id).with_for_update()).scalar_one()

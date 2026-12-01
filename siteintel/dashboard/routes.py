@@ -1,4 +1,5 @@
 import logging
+from itertools import groupby
 
 from flask import abort, render_template, request
 from flask_login import current_user, login_required
@@ -149,6 +150,15 @@ def project_section(project_id, section):
     if section == "expenses":
         from siteintel.expenses.routes import overview
         context.update(overview(project))
+    if section == "reports":
+        reports = db.session.scalars(
+            db.select(DailyConstructionReport)
+            .where(DailyConstructionReport.project_id == project.id)
+            .order_by(DailyConstructionReport.reporting_date.desc(), DailyConstructionReport.version.desc())
+        ).all()
+        context["report_groups"] = [
+            (day, list(versions)) for day, versions in groupby(reports, key=lambda report: report.reporting_date)
+        ]
     if section == "settings":
         context["can_manage"] = get_owned_project(current_user.id, project.id) is not None
     return render_template(WORKSPACE_SECTIONS[section][2], **context)

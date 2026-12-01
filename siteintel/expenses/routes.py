@@ -9,6 +9,7 @@ from siteintel.expenses import analytics, expenses_bp
 from siteintel.extensions import db
 from siteintel.projects import get_accessible_project
 from siteintel.projects.models import Document, FinancialObservation
+from siteintel.reports.models import DailyConstructionReport
 
 
 def _project(project_id, permission="viewer"):
@@ -41,6 +42,10 @@ def _expense_conditions(project_id, dates):
         FinancialObservation.status == "confirmed",
         Document.project_id == project_id,
         Document.processing_status == "completed",
+        ~db.exists(db.select(DailyConstructionReport.id).where(
+            DailyConstructionReport.document_id == Document.id,
+            DailyConstructionReport.is_current.is_(False),
+        )),
         ~db.exists(db.select(duplicate.id).join(
             duplicate_document, duplicate_document.id == duplicate.document_id,
         ).where(
@@ -48,6 +53,10 @@ def _expense_conditions(project_id, dates):
             duplicate.status == "confirmed",
             duplicate_document.project_id == project_id,
             duplicate_document.processing_status == "completed",
+            ~db.exists(db.select(DailyConstructionReport.id).where(
+                DailyConstructionReport.document_id == duplicate_document.id,
+                DailyConstructionReport.is_current.is_(False),
+            )),
             duplicate.id < FinancialObservation.id,
             duplicate.document_reference.is_not(None),
             duplicate.document_reference == FinancialObservation.document_reference,

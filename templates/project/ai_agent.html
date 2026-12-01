@@ -1,44 +1,38 @@
 {% extends "project/base.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}AI Agent · {{ project.name }} · SiteIntel{% endblock %}
 {% block section %}
 <div id="ai-agent" class="agent-layout">
-  <aside class="panel agent-history" aria-label="Conversation history">
-    <div class="panel-head">
-      <h2>Conversations</h2>
-      <button id="agent-new" class="button button-secondary button-small" type="button">New chat</button>
+  <details class="agent-history panel" id="agent-history" open>
+    <summary class="agent-history-toggle">{{ icon("clock", 17) }} <span>Conversations</span> {{ icon("chevron-down", 16) }}</summary>
+    <div class="agent-history-body">
+      <button id="agent-new" class="agent-new" type="button">{{ icon("plus", 17) }} New chat</button>
+      <p id="agent-history-status" class="agent-history-status" role="status"></p>
+      <nav id="agent-conversations" class="agent-conversation-list" aria-label="Project conversations"></nav>
     </div>
-    <p id="agent-history-status" class="muted" role="status"></p>
-    <nav id="agent-conversations" class="agent-conversation-list" aria-label="Project conversations"></nav>
-  </aside>
-
-  <section class="panel agent-chat" aria-label="Project AI Agent">
-    <div class="panel-head">
-      <div>
-        <h2>AI Agent</h2>
-        <p class="muted">Ask about this project. Responses use its reports, indexed documents, saved predictions, and expense records.</p>
-      </div>
-      <span class="badge">Project-scoped</span>
+  </details>
+  <section class="agent-chat panel" aria-label="Project AI Agent">
+    <header class="agent-chat-header">
+      <span class="agent-avatar">{{ icon("bot", 19) }}</span>
+      <div><h2>AI Agent</h2><p>Project assistant · Read-only</p></div>
+    </header>
+    <div id="agent-messages" class="agent-messages" role="log" aria-live="polite" aria-relevant="additions"></div>
+    <div class="agent-composer">
+      <p id="agent-error" class="form-error" role="alert" hidden></p>
+      <p id="agent-status" class="agent-status" role="status" aria-live="polite" hidden></p>
+      <form id="agent-form" class="agent-form">
+        <label class="sr-only" for="agent-question">Message</label>
+        <textarea id="agent-question" maxlength="1000" rows="1" placeholder="Ask about your project…" required></textarea>
+        <button id="agent-send" class="agent-send" type="submit" title="Send message" aria-label="Send message">{{ icon("arrow-right", 20) }}</button>
+      </form>
+      <p class="agent-input-hint">Enter to send · Shift + Enter for a new line</p>
     </div>
-    <div id="agent-messages" class="agent-messages" role="log" aria-live="polite" aria-relevant="additions">
-      <div class="empty-state compact">
-        <h3>How can I help with this project?</h3>
-        <p>Ask for a progress summary, report comparison, document search, saved prediction, or expense breakdown.</p>
-      </div>
-    </div>
-    <p id="agent-error" class="form-error" role="alert" hidden></p>
-    <p id="agent-status" class="muted" role="status" aria-live="polite"></p>
-    <form id="agent-form" class="agent-form">
-      <label class="sr-only" for="agent-question">Message</label>
-      <textarea id="agent-question" maxlength="1000" rows="3" placeholder="Ask a question about this project…" required></textarea>
-      <div class="agent-form-footer">
-        <span class="muted">The agent can retrieve and summarize data; it cannot change project records.</span>
-        <button id="agent-send" class="button button-primary" type="submit">Send</button>
-      </div>
-    </form>
   </section>
 </div>
 {% endblock %}
 {% block page_scripts %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/ai-agent.css', v='20261201-light') }}">
-<script defer src="{{ url_for('static', filename='js/ai_agent.js') }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/ai-agent.css', v='20261201-chat') }}">
+<script defer src="{{ url_for('static', filename='vendor/marked/marked.min.js') }}"></script>
+<script defer src="{{ url_for('static', filename='vendor/dompurify/purify.min.js') }}"></script>
+<script defer src="{{ url_for('static', filename='js/ai_agent.js', v='20261201-chat') }}"></script>
 {% endblock %}
