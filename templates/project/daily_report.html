@@ -9,7 +9,7 @@
     <p class="muted">{{ report.generated_document.file_name }} · Version {{ report.version }}{% if report.is_current %} · Current{% endif %}</p>
   </div>
   <div class="daily-report-actions">
-    <a class="button button-secondary" href="{{ url_for('dashboard.project_section', project_id=project.id, section='ml-predictions') }}">Run ML Predictions</a>
+    <a class="button button-secondary" href="#report-predictions">ML Predictions</a>
     <a class="button button-secondary" href="{{ url_for('dashboard.project_section', project_id=project.id, section='document-assistant') }}?q=What%20work%20was%20completed%20in%20this%20daily%20construction%20report%3F">Ask AI about this Report</a>
     <a class="button button-primary" href="{{ url_for('reports.download_daily_report', project_id=project.id, report_id=report.id) }}">Download PDF</a>
   </div>
@@ -51,6 +51,12 @@
   {% endfor %}
 </section>
 
+<section class="panel" id="report-predictions">
+  <div class="panel-head"><h2>ML Predictions</h2></div>
+  <p class="muted">Predictions are generated automatically with this report.</p>
+  <div id="workspace-predictions" data-report-id="{{ report.id }}" class="ml-grid"><p class="empty-copy">Loading…</p></div>
+</section>
+
 <section class="panel">
   <div class="panel-head"><h2>Source documents</h2></div>
   <ul class="daily-report-sources">
@@ -60,3 +66,4 @@
   </ul>
 </section>
 {% endblock %}
+{% block page_scripts %}<script defer src="{{ url_for('static', filename='js/report.js', v='20261203-report-predictions') }}"></script>{% endblock %}

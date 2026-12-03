@@ -1,5 +1,6 @@
 """Automatic report intake and versioned report assembly."""
 import hashlib
+import json
 import logging
 import re
 from datetime import datetime
@@ -13,7 +14,7 @@ from siteintel.documents import storage as knowledge_storage
 from siteintel.documents.processing import process_document
 from siteintel.extensions import db
 from siteintel.ml.document_predictions import (
-    FIELDS, _feature, _label_parts, _parse_value, generate_for_document, set_current,
+    FIELDS, _feature, _parse_observation, collect_report_inputs, create_prediction, set_current, MODELS,
 )
 from siteintel.ml.predictors import PredictionInputError
 from siteintel.projects.models import Document, Project
@@ -93,7 +94,38 @@ def store_uploads(project_id, user_id, reporting_date, uploads):
 
 def load_source(document):
     owner, _, name = document.storage_key.partition("/")
-    return load_report_record(owner, name.removesuffix(".json"))
+    record = load_report_record(owner, name.removesuffix(".json"))
+    if record is not None:
+        record["fields"] = {**record["fields"], **extract_report_fields(record["extracted_text"])}
+    return record
+
+
+def source_record_hash(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def extract_source(document, record, extract):
+    path = report_file_path(str(document.uploaded_by_id), record["report_id"], record["image_filename"])
+    if path is None:
+        raise OSError("Saved original document is missing.")
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(65536), b""):
+            digest.update(chunk)
+    if document.sha256 and digest.hexdigest() != document.sha256:
+        raise ValueError("The original document no longer matches its saved checksum.")
+    result = extract(path, is_pdf=document.content_type == "application/pdf")
+    if not result.text.strip():
+        raise ValueError("No readable text was extracted.")
+    fields = extract_report_fields(result.text)
+    confidence = confidence_by_field(fields, result.lines)
+    confidence.update(add_unstructured_notes(fields, result.text, result.lines))
+    return {**record, "extracted_text": result.text, "fields": fields,
+            "document_type": _document_type(result.text), "ocr": {
+                "provider": result.provider, "handwriting_detected": result.handwriting_detected,
+                "field_confidence": confidence, "low_confidence_fields": low_confidence_fields(confidence),
+            }}, digest.hexdigest()
 
 
 def process_source(document_id, extract):
@@ -121,19 +153,7 @@ def process_source(document_id, extract):
         record = load_source(document)
         if record is None:
             raise OSError("Saved document metadata is missing.")
-        path = report_file_path(str(document.uploaded_by_id), record["report_id"], record["image_filename"])
-        if path is None:
-            raise OSError("Saved original document is missing.")
-        result = extract(path, is_pdf=document.content_type == "application/pdf")
-        if not result.text.strip():
-            raise ValueError("No readable text was extracted.")
-        fields = extract_report_fields(result.text)
-        confidence = confidence_by_field(fields, result.lines)
-        confidence.update(add_unstructured_notes(fields, result.text, result.lines))
-        record.update(extracted_text=result.text, fields=fields, document_type=_document_type(result.text), ocr={
-            "provider": result.provider, "handwriting_detected": result.handwriting_detected,
-            "field_confidence": confidence, "low_confidence_fields": low_confidence_fields(confidence),
-        })
+        record, _ = extract_source(document, record, extract)
         save_report_record(str(document.uploaded_by_id), record["report_id"], record)
         document.processing_status = "completed"
         document.processing_error = None
@@ -169,12 +189,13 @@ def _validated_fields(record):
             continue
         feature = _feature(label)
         if feature:
-            _, unit = _label_parts(label)
             try:
-                parsed = _parse_value(feature, f"{value} {unit}" if unit and not any(
-                    char.isalpha() or char in "°³" for char in value
-                ) else value, ocr=True)
+                parsed = _parse_observation(feature, {"label": label, "value": value})
             except (PredictionInputError, ValueError):
+                if feature in {"cement", "water", "slag"} and re.fullmatch(
+                    r"\s*\d+(?:\.\d+)?\s*(?:kg|kilograms?|lit(?:er|re)s?)\s*", value, re.I
+                ):
+                    valid[label] = value
                 conflicts.add(feature)
                 continue
             if feature in features and features[feature] != parsed:
@@ -183,7 +204,9 @@ def _validated_fields(record):
             continue
         key = label.strip().casefold()
         if key in {"date", "report date", "reporting date", "work date"}:
-            if not any(_valid_date(value, pattern) for pattern in ("%Y-%m-%d", "%d %B %Y", "%d %b %Y")):
+            if not any(_valid_date(value, pattern) for pattern in (
+                "%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y",
+            )):
                 continue
         if key in {"quantity", "material quantity", "quantity received", "quantity used"}:
             if not QUANTITY.fullmatch(value):
@@ -245,11 +268,39 @@ def _financial_evidence(document, record, valid_fields, trust):
     return results
 
 
-def generate(project_id, reporting_date, user_id):
+class ReportChangedError(ValueError):
+    pass
+
+
+def _generate_report_predictions(report_id, user_id):
+    failed = False
+    for model_key in MODELS:
+        try:
+            with db.session.begin_nested():
+                report = db.session.get(DailyConstructionReport, report_id)
+                inputs, missing = collect_report_inputs(report, model_key)
+                set_current(create_prediction(report.generated_document, user_id, model_key, inputs, missing))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.exception("Prediction generation failed for report %s model %s", report_id, model_key)
+            failed = True
+    return "failed" if failed else "completed"
+
+
+def generate(project_id, reporting_date, user_id, *, force_new=False, expected_report_id=None, check_expected=False):
     """Serialize report creation per project and leave every prior version intact."""
     from siteintel.reports.imputation import estimate_weather
 
     project = _lock_project(project_id)
+    existing = db.session.scalar(db.select(DailyConstructionReport).where(
+        DailyConstructionReport.project_id == project_id,
+        DailyConstructionReport.reporting_date == reporting_date,
+        DailyConstructionReport.is_current.is_(True),
+    ).with_for_update())
+    if check_expected and (existing.id if existing else None) != expected_report_id:
+        db.session.rollback()
+        raise ReportChangedError("The report changed while you were working. Refresh and generate again.")
     sources = db.session.scalars(db.select(Document).where(
         Document.project_id == project_id, Document.category.is_(None),
         Document.reporting_date == reporting_date,
@@ -261,7 +312,7 @@ def generate(project_id, reporting_date, user_id):
         ReportReview.document_id.in_([item.id for item in sources])
     ).order_by(ReportReview.id)).all()
     latest = {review.document_id: review for review in reviews}
-    pairs, statuses, original_fields, financial_evidence = [], {}, [], []
+    pairs, statuses, confidences, original_fields, financial_evidence, rejected = [], {}, {}, [], [], []
     for document in sources:
         record = load_source(document)
         if record is None:
@@ -269,28 +320,42 @@ def generate(project_id, reporting_date, user_id):
         review = latest.get(document.id)
         original_fields.append(review.fields if review else record["fields"])
         values = review.fields if review else _validated_fields(record)
+        if not review:
+            included = {_feature(label) for label in values}
+            rejected.extend({
+                "label": label, "source_document_id": document.id,
+                "source_name": document.file_name,
+            } for label in record["fields"] if _feature(label) and _feature(label) not in included)
         pairs.append((document, values))
         statuses[document.id] = "verified" if review else "unverified"
+        raw_confidences = record.get("ocr", {}).get("field_confidence", {})
+        confidences[document.id] = dict(raw_confidences)
+        for label in values:
+            feature = _feature(label)
+            matches = [confidence for original, confidence in raw_confidences.items()
+                       if feature and _feature(original) == feature and isinstance(confidence, (int, float))]
+            if label not in confidences[document.id] and matches:
+                confidences[document.id][label] = min(matches)
         financial_evidence.extend(_financial_evidence(document, record, values, statuses[document.id]))
-    fields, text = builder.assemble_report(project, reporting_date, pairs, trust_by_document=statuses)
+    fields, text = builder.assemble_report(
+        project, reporting_date, pairs, trust_by_document=statuses,
+        confidence_by_document=confidences,
+    )
     fields["financial_observations"] = financial_evidence
+    fields["rejected_observations"] = rejected
+    fields["source_review_ids"] = {
+        str(document.id): latest[document.id].id if document.id in latest else None
+        for document in sources
+    }
     estimates = estimate_weather(project_id, reporting_date, original_fields)
     fields["estimates"] = estimates
-    # Estimates are not part of the text supplied to the prediction pipeline.
-    from siteintel.ml.document_predictions import validated_report_text
-    observed_text = validated_report_text(fields)
     text += "\n\nOCR-derived values are unverified unless reviewed."
     if estimates:
         text += "\n\nESTIMATES (not observed)\n" + "\n".join(
             f"{item['label']}: {item['value']} ({item['method']} estimate)"
             for item in estimates
         )
-    existing = db.session.scalar(db.select(DailyConstructionReport).where(
-        DailyConstructionReport.project_id == project_id,
-        DailyConstructionReport.reporting_date == reporting_date,
-        DailyConstructionReport.is_current.is_(True),
-    ).with_for_update())
-    if existing and existing.report_text == text and existing.fields == fields and {
+    if not force_new and existing and existing.report_text == text and existing.fields == fields and {
         d.id for d in existing.source_documents
     } == {d.id for d in sources}:
         report_id = existing.id
@@ -298,7 +363,8 @@ def generate(project_id, reporting_date, user_id):
         db.session.commit()
         if db.session.get(Document, document_id).processing_status == "failed":
             process_document(document_id)
-        return db.session.get(DailyConstructionReport, report_id), False, "unchanged"
+        status = _generate_report_predictions(report_id, user_id)
+        return db.session.get(DailyConstructionReport, report_id), False, status
 
     version = existing.version + 1 if existing else 1
     stored = knowledge_storage.save_pdf_bytes(builder.make_report_pdf(text), project_id)
@@ -331,13 +397,5 @@ def generate(project_id, reporting_date, user_id):
     index_status = process_document(document_id)
     if index_status != "completed":
         logger.error("Indexing failed for generated report %s", report_id)
-    try:
-        generated = db.session.get(Document, document_id)
-        for prediction in generate_for_document(generated, user_id, observed_text):
-            set_current(prediction)
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        logger.exception("Prediction generation failed for report %s", report_id)
-        prediction_status = "failed"
+    prediction_status = _generate_report_predictions(report_id, user_id)
     return db.session.get(DailyConstructionReport, report_id), True, prediction_status

@@ -126,6 +126,13 @@ def extract_line_fields(line: str) -> dict[str, str]:
     scanned = _scan_line(line)
     if scanned:
         return {scanned[1]: scanned[2]}
+    consumption = re.fullmatch(
+        r"\s*(?:daily\s+cement\s+consumption|cement\s+consumed|cement\s+consumption)"
+        r"\s*(?:[:=\-–]\s*)?(" + _NUMBER + r"\s*(?:kg|tonnes?|tons?|t))\s*",
+        line, re.I,
+    )
+    if consumption:
+        return {"Daily cement consumption": consumption.group(1)}
     if match:
         label, value = match.group("label").strip(), match.group("value").strip()
         if label and value:
@@ -135,7 +142,26 @@ def extract_line_fields(line: str) -> dict[str, str]:
 
 def extract_report_fields(text: str) -> dict[str, str]:
     fields: dict[str, str] = {}
-    for line in text.splitlines():
+    lines = text.splitlines()
+    period = None
+    for index, line in enumerate(lines):
+        if re.fullmatch(r"\s*approved\s+concrete\s+mix\s+(?:design|specification)\s*", line, re.I):
+            fields.setdefault("Document type", "Concrete mix specification")
+            fields.setdefault("Specification status", "Approved")
+        heading = re.fullmatch(r"\s*(morning|afternoon|evening|night)\s*:\s*", line, re.I)
+        if heading:
+            period = heading.group(1).capitalize()
         for label, value in extract_line_fields(line).items():
             fields.setdefault(label, value)
+            if period and label.casefold() == "temperature":
+                fields.setdefault(f"{period} temperature", value)
+                period = None
+        if index + 1 < len(lines):
+            header = re.fullmatch(r"\s*(rainfall(?:\s+after\s+[^:]+)?)\s*:\s*", line, re.I)
+            continuation = re.fullmatch(
+                r"\s*((?:approximately|approx\.?|about)\s+)?(" + _NUMBER
+                + r")\s*(mm|cm|inches?|in)\s*", lines[index + 1], re.I
+            )
+            if header and continuation:
+                fields.setdefault(header.group(1).strip(), lines[index + 1].strip())
     return fields

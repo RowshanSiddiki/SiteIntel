@@ -1,4 +1,4 @@
-"""Chart data built only from confirmed daily reports and verified finance records.
+"""Chart data built from current daily reports and reviewed finance records.
 
 Every parser is deliberately strict: a value that is not clearly a number
 (with a unit where one is required) is skipped, never guessed.
@@ -10,6 +10,7 @@ from decimal import Decimal
 from sqlalchemy import func
 
 from siteintel.extensions import db
+from siteintel.ml.document_predictions import _source_dates
 from siteintel.projects.models import Document, FinancialObservation
 from siteintel.reports.models import DailyConstructionReport
 
@@ -20,7 +21,7 @@ QUANTITY = re.compile(
 )
 COUNT = re.compile(r"^\s*(\d{1,4})\s*\.?\s*$")
 TEMPERATURE = re.compile(r"(-?\d{1,2}(?:\.\d+)?)\s*°\s*C\b|(-?\d{1,2}(?:\.\d+)?)\s*(?:deg(?:rees?)?\s*)?C\b", re.I)
-RAINFALL = re.compile(r"rain\w*[^\n]*:\s*\n?\s*[^\d\n]*?(\d+(?:\.\d+)?)\s*mm|rain\w*\s*[=-]?\s*(\d+(?:\.\d+)?)\s*mm", re.I)
+RAINFALL = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*mm\s*\.?\s*$", re.I)
 PERCENT = re.compile(r"^\s*(\d{1,3}(?:\.\d+)?)\s*%\s*$")
 TRADES = {
     "mason": "Mason", "masons": "Mason", "helper": "Helper", "helpers": "Helper",
@@ -38,22 +39,46 @@ ATTENTION = ("maintenance", "repair", "broken", "breakdown", "faulty", "out of s
 COMPLETION_HEADINGS = {"completed", "work done today", "work completed", "done today", "completed today"}
 HEADING = re.compile(r"^[A-Za-z][A-Za-z ./&-]{1,40}:\s*$")
 BULLET = re.compile(r"^\s*(?:[-•*]|\d+[.)])\s+(.+)$")
+ASSUMED_SOURCE = re.compile(
+    r"\ball (?:other |remaining )?(?:values|figures|inputs|parameters) "
+    r"(?:are|were) (?:assumed|estimated|sample|placeholder)\b",
+    re.I,
+)
 
 
 def _number(text):
     return float(text.replace(",", ""))
 
 
-def _items(report, trust="verified"):
+def _eligible_source(item, eligible_sources):
+    source_ids = [item.get("source_document_id")]
+    source_ids.extend(source.get("document_id") for source in item.get("additional_sources", [])
+                      if isinstance(source, dict))
+    for source_id in source_ids:
+        if source_id is not None and (
+            eligible_sources is None or source_id not in eligible_sources or eligible_sources[source_id]
+        ):
+            return source_id
+    return None
+
+
+def _item_source_and_trust(item, eligible_sources):
+    source_id = _eligible_source(item, eligible_sources)
+    if source_id is None and item.get("source_document_id") is not None:
+        return item.get("source_document_id"), "report_only"
+    return source_id, item.get("trust", "verified")
+
+
+def _items(report, trust="verified", eligible_sources=None):
     for section in (report.fields or {}).get("sections", []):
         for item in section.get("items", []):
-            item_trust = item.get("trust", "verified")
+            source_id, item_trust = _item_source_and_trust(item, eligible_sources)
             if item_trust != trust:
                 continue
             label, value = str(item.get("label", "")).strip(), str(item.get("value", "")).strip()
             if label and value:
                 try:
-                    source = int(item.get("source_document_id") or 0)
+                    source = int(source_id or 0)
                 except (TypeError, ValueError):
                     source = 0
                 yield section.get("name", ""), label, value, source, item_trust
@@ -68,9 +93,9 @@ def _latest(values):
     return {key: value for key, (_, value) in chosen.items()}
 
 
-def _materials(report, trust="verified"):
+def _materials(report, trust="verified", eligible_sources=None):
     rows, current = [], {}
-    for section, label, value, source, _trust in _items(report, trust):
+    for section, label, value, source, _trust in _items(report, trust, eligible_sources):
         if section != "Materials and quantities":
             continue
         name = None
@@ -87,9 +112,9 @@ def _materials(report, trust="verified"):
     return _latest(rows)
 
 
-def _labour(report, trust="verified"):
+def _labour(report, trust="verified", eligible_sources=None):
     rows = []
-    for _section, label, value, source, _trust in _items(report, trust):
+    for _section, label, value, source, _trust in _items(report, trust, eligible_sources):
         trade = TRADES.get(label.lower().rstrip(":"))
         match = COUNT.match(value)
         if trade and match:
@@ -97,9 +122,9 @@ def _labour(report, trust="verified"):
     return _latest(rows)
 
 
-def _equipment(report, trust="verified"):
+def _equipment(report, trust="verified", eligible_sources=None):
     rows = []
-    for _section, label, value, source, _trust in _items(report, trust):
+    for _section, label, value, source, _trust in _items(report, trust, eligible_sources):
         low = value.lower()
         if len(label) > 50 or not any(word in label.lower() for word in EQUIPMENT_WORDS):
             continue
@@ -110,23 +135,24 @@ def _equipment(report, trust="verified"):
     return _latest(rows)
 
 
-def _weather(report, trust="verified"):
+def _weather(report, trust="verified", eligible_sources=None):
     temperature = rainfall = None
-    for _section, label, value, _source, _trust in _items(report, trust):
+    for _section, label, value, _source, _trust in _items(report, trust, eligible_sources):
         if temperature is None and "temperature" in label.lower() and len(value) <= 20:
             match = TEMPERATURE.search(value)
             if match:
                 temperature = float(match.group(1) or match.group(2))
-        if rainfall is None:
-            match = RAINFALL.search(value if "rain" in value.lower() else f"{label}: {value}")
-            if match and "rain" in f"{label} {value}".lower():
-                rainfall = float(match.group(1) or match.group(2))
+        rainfall_label = re.sub(r"\s*\(\s*mm\s*\)\s*$", "", label, flags=re.I).strip().casefold()
+        if rainfall is None and rainfall_label in {"rainfall", "daily rainfall", "total rainfall"}:
+            match = RAINFALL.fullmatch(value)
+            if match:
+                rainfall = float(match.group(1))
     return temperature, rainfall
 
 
-def _progress(report, trust="verified"):
+def _progress(report, trust="verified", eligible_sources=None):
     activities, percent = {}, None
-    for _section, label, value, _source, _trust in _items(report, trust):
+    for _section, label, value, _source, _trust in _items(report, trust, eligible_sources):
         if "progress" in label.lower():
             match = PERCENT.match(value)
             if match and float(match.group(1)) <= 100:
@@ -170,7 +196,7 @@ def _align(dates, per_date, names):
     return [{"name": name, "values": [per_date[day].get(name) for day in dates]} for name in names]
 
 
-def _include_report_expenses(expense, reports, conditions):
+def _include_report_expenses(expense, reports, conditions, eligibility):
     verified = db.session.execute(
         db.select(FinancialObservation.observed_date, FinancialObservation.kind,
                   FinancialObservation.label, FinancialObservation.amount,
@@ -212,9 +238,14 @@ def _include_report_expenses(expense, reports, conditions):
             for item in section.get("items", [])
         }
         for item in (report.fields or {}).get("financial_observations", []):
+            source_id = item.get("source_document_id")
             trust = item.get("trust")
             if trust not in {"verified", "unverified"}:
                 continue
+            report_only = source_id is not None and not eligibility[report.id].get(source_id, True)
+            if report_only:
+                item = {**item, "trust": "report_only"}
+                trust = "report_only"
             try:
                 amount = Decimal(item["amount"])
                 key = (item["reporting_date"], item["kind"], item["label"].casefold(),
@@ -222,12 +253,13 @@ def _include_report_expenses(expense, reports, conditions):
             except (KeyError, TypeError, ValueError, ArithmeticError):
                 continue
             line = evidence_lines.get((item.get("source_document_id"), item["label"].casefold()))
-            if (key[0], item.get("source_document_id"), key[1], amount, key[4], line) in historical_verifications:
+            if not report_only and (key[0], item.get("source_document_id"), key[1], amount, key[4], line) in historical_verifications:
                 item = {**item, "trust": "verified"}
                 trust = "verified"
             if key not in verified_keys and amount.is_finite() and amount > 0:
                 previous = candidates.get(key)
-                if previous is None or trust == "verified":
+                ranks = {"report_only": 0, "unverified": 1, "verified": 2}
+                if previous is None or ranks[trust] > ranks[previous["trust"]]:
                     candidates[key] = item
     if not candidates:
         return expense
@@ -235,14 +267,14 @@ def _include_report_expenses(expense, reports, conditions):
         {key[4] for key in candidates},
         key=lambda currency: sum(1 for key in candidates if key[4] == currency),
     )
-    totals = {"verified": defaultdict(Decimal), "unverified": defaultdict(Decimal)}
+    totals = {trust: defaultdict(Decimal) for trust in ("verified", "unverified", "report_only")}
     provenance = []
     for key, item in candidates.items():
         if key[4] == unit:
             totals[item["trust"]][key[0]] += key[3]
             provenance.append(item)
     old_dates = expense["dates"]
-    dates = sorted(set(old_dates) | set(totals["verified"]) | set(totals["unverified"]))
+    dates = sorted(set(old_dates) | set(totals["verified"]) | set(totals["unverified"]) | set(totals["report_only"]))
     for series in expense["series"]:
         values = dict(zip(old_dates, series["values"]))
         series["values"] = [values.get(day) for day in dates]
@@ -263,9 +295,62 @@ def _include_report_expenses(expense, reports, conditions):
             "trust": "unverified",
             "values": [float(totals["unverified"][day]) if day in totals["unverified"] else None for day in dates],
         })
+    if totals["report_only"]:
+        expense["series"].append({
+            "name": "Recorded expense", "label": "Report only · Recorded expense",
+            "trust": "report_only",
+            "values": [float(totals["report_only"][day]) if day in totals["report_only"] else None for day in dates],
+        })
     expense.update(dates=dates, unit=unit, provenance=provenance,
                    unverified_provenance=[item for item in provenance if item["trust"] == "unverified"])
     return expense
+
+
+def _source_eligibility(reports):
+    dates_by_hash, report_days_by_hash = defaultdict(set), defaultdict(set)
+    report_dates = {}
+    generated_hashes = set()
+    if reports:
+        generated_hashes = set(db.session.scalars(
+            db.select(Document.sha256).join(
+                DailyConstructionReport, DailyConstructionReport.document_id == Document.id,
+            ).where(DailyConstructionReport.project_id == reports[0].project_id,
+                    Document.sha256.is_not(None))
+        ).all())
+    for report in reports:
+        source_dates = _source_dates(report)
+        report_dates[report.id] = source_dates
+        for source in report.source_documents:
+            if source.sha256:
+                dates_by_hash[source.sha256].update(source_dates.get(source.id, set()))
+                report_days_by_hash[source.sha256].add(report.reporting_date)
+
+    eligibility = {}
+    for report in reports:
+        assumed_sources = set()
+        for section in (report.fields or {}).get("sections", []):
+            for item in section.get("items", []):
+                text = " ".join(str(item.get("value", "")).casefold().split())
+                if ASSUMED_SOURCE.search(text):
+                    assumed_sources.add(item.get("source_document_id"))
+                    assumed_sources.update(source.get("document_id")
+                                           for source in item.get("additional_sources", [])
+                                           if isinstance(source, dict))
+        sources = {}
+        for source in report.source_documents:
+            known_dates = report_dates[report.id].get(source.id, set())
+            if source.sha256:
+                known_dates = known_dates | dates_by_hash[source.sha256]
+            if source.id in assumed_sources or (source.sha256 and source.sha256 in generated_hashes):
+                sources[source.id] = False
+            elif known_dates:
+                sources[source.id] = known_dates == {report.reporting_date}
+            elif source.sha256 and len(report_days_by_hash[source.sha256]) > 1:
+                sources[source.id] = report.reporting_date == min(report_days_by_hash[source.sha256])
+            else:
+                sources[source.id] = True
+        eligibility[report.id] = sources
+    return eligibility
 
 
 def build(project_id, dates, expense_conditions):
@@ -273,13 +358,13 @@ def build(project_id, dates, expense_conditions):
         DailyConstructionReport.project_id == project_id,
         DailyConstructionReport.is_current.is_(True),
     )
-    if "start" in dates:
-        query = query.where(DailyConstructionReport.reporting_date >= dates["start"])
-    if "end" in dates:
-        query = query.where(DailyConstructionReport.reporting_date <= dates["end"])
-    reports = db.session.scalars(query.order_by(DailyConstructionReport.reporting_date)).all()
+    all_reports = db.session.scalars(query.order_by(DailyConstructionReport.reporting_date)).all()
+    eligibility = _source_eligibility(all_reports)
+    reports = [report for report in all_reports
+               if ("start" not in dates or report.reporting_date >= dates["start"])
+               and ("end" not in dates or report.reporting_date <= dates["end"])]
 
-    trusts = ("verified", "unverified")
+    trusts = ("verified", "unverified", "report_only")
     metrics = {
         trust: {
             "material": {}, "labour": {}, "equipment": {}, "progress": {},
@@ -293,7 +378,7 @@ def build(project_id, dates, expense_conditions):
         fields = report.fields or {}
         for section in fields.get("sections", []):
             for item in section.get("items", []):
-                trust = item.get("trust", "verified")
+                source_id, trust = _item_source_and_trust(item, eligibility[report.id])
                 if trust not in trusts:
                     continue
                 label = str(item.get("label", "")).strip()
@@ -301,13 +386,18 @@ def build(project_id, dates, expense_conditions):
                 if not label or not value:
                     continue
                 try:
-                    source = int(item.get("source_document_id") or 0) or None
+                    source = int(source_id or 0) or None
                 except (TypeError, ValueError):
                     source = None
                 provenance.append({
                     "report_date": day,
                     "source_document_id": source,
-                    "additional_sources": item.get("additional_sources", []),
+                    "additional_sources": [
+                        additional for additional in item.get("additional_sources", [])
+                        if isinstance(additional, dict)
+                        and additional.get("document_id") != source
+                        and eligibility[report.id].get(additional.get("document_id"), True)
+                    ],
                     "trust": trust,
                     "section": section.get("name", ""),
                     "label": label,
@@ -315,15 +405,16 @@ def build(project_id, dates, expense_conditions):
 
         for trust in trusts:
             data = metrics[trust]
-            data["material"][day] = _materials(report, trust)
-            data["labour"][day] = _labour(report, trust)
-            data["equipment"][day] = _equipment(report, trust)
-            count, pct = _progress(report, trust)
+            sources = eligibility[report.id]
+            data["material"][day] = _materials(report, trust, sources)
+            data["labour"][day] = _labour(report, trust, sources)
+            data["equipment"][day] = _equipment(report, trust, sources)
+            count, pct = _progress(report, trust, sources)
             if count:
                 data["progress"][day] = count
             if pct is not None:
                 data["percent"][day] = pct
-            temp, rain = _weather(report, trust)
+            temp, rain = _weather(report, trust, sources)
             if temp is not None:
                 data["temperature"][day] = temp
             if rain is not None:
@@ -333,8 +424,9 @@ def build(project_id, dates, expense_conditions):
         return sorted(day for day, values in per_date.items() if values)
 
     def tagged(name, values, trust, **extra):
+        trust_label = "Report only" if trust == "report_only" else trust.title()
         return {"name": name, "values": values, "trust": trust,
-                "label": f"{trust.title()} · {name}", **extra}
+                "label": f"{trust_label} · {name}", **extra}
 
     all_material = {
         day: any(metrics[trust]["material"].get(day) for trust in trusts)
@@ -358,20 +450,23 @@ def build(project_id, dates, expense_conditions):
                     if unit == candidate),
             ) for trust in trusts)
 
-        unit = max(unit_names, key=unit_score)
-        names = {name for trust in trusts for name, candidate in material_totals[trust] if candidate == unit}
-        top = sorted(
-            names,
-            key=lambda name: -max(material_totals[trust].get((name, unit), 0) for trust in trusts),
-        )[:6]
-        material_chart = {
-            "dates": material_days, "unit": unit,
-            "series": [
-                tagged(name, [metrics[trust]["material"].get(day, {}).get((name, unit)) for day in material_days], trust)
-                for trust in trusts for name in top
-                if any((name, unit) in metrics[trust]["material"].get(day, {}) for day in material_days)
-            ],
-        }
+        units = sorted(unit_names, key=lambda unit: (-unit_score(unit)[0], -unit_score(unit)[1], unit))
+        groups = []
+        for unit in units:
+            names = {name for trust in trusts for name, candidate in material_totals[trust] if candidate == unit}
+            ordered_names = sorted(
+                names,
+                key=lambda name: (-max(material_totals[trust].get((name, unit), 0) for trust in trusts), name),
+            )
+            groups.append({
+                "dates": material_days, "unit": unit,
+                "series": [
+                    tagged(name, [metrics[trust]["material"].get(day, {}).get((name, unit)) for day in material_days], trust)
+                    for trust in trusts for name in ordered_names
+                    if any((name, unit) in metrics[trust]["material"].get(day, {}) for day in material_days)
+                ],
+            })
+        material_chart = {**groups[0], "groups": groups}
 
     labour_by_trust = {trust: metrics[trust]["labour"] for trust in trusts}
     labour_days = sorted({
@@ -392,7 +487,7 @@ def build(project_id, dates, expense_conditions):
     equipment_series = [
         tagged(name, [
             sum(1 for status in equipment_by_trust[trust].get(day, {}).values() if status == state)
-            if day in equipment_by_trust[trust] else None
+            if equipment_by_trust[trust].get(day) else None
             for day in equipment_days
         ], trust)
         for trust in trusts
@@ -429,29 +524,33 @@ def build(project_id, dates, expense_conditions):
     )
 
     expense = _include_report_expenses(
-        _expense_series(project_id, expense_conditions), reports, expense_conditions,
+        _expense_series(project_id, expense_conditions), reports, expense_conditions, eligibility,
     )
     verified_expense = next((series for series in expense["series"] if series["trust"] == "verified"), None)
     verified_days = used(labour_by_trust["verified"])
     latest_labour = labour_by_trust["verified"].get(verified_days[-1], {}) if verified_days else {}
     workforce_by_trust = {}
-    for trust in trusts:
+    for trust in ("verified", "unverified"):
         trust_days = used(labour_by_trust[trust])
         latest = labour_by_trust[trust].get(trust_days[-1], {}) if trust_days else {}
         workforce_by_trust[trust] = sum(latest.values()) if latest else None
     activity_counts = {
         trust: sum(metrics[trust]["progress"].values()) if metrics[trust]["progress"] else None
-        for trust in trusts
+        for trust in ("verified", "unverified")
     }
     return {
         "range": {"start": reports[0].reporting_date.isoformat() if reports else None,
                   "end": reports[-1].reporting_date.isoformat() if reports else None},
+        "excluded_source_count": sum(
+            not eligible for report in reports for eligible in eligibility[report.id].values()
+        ),
         "kpis": {
             "reports": len(reports),
             "expenses": sum(value for value in verified_expense["values"] if value is not None)
             if verified_expense else None,
             "expense_unit": expense["unit"],
             "workforce": sum(latest_labour.values()) if latest_labour else None,
+            "workforce_date": verified_days[-1] if verified_days else None,
             "workforce_by_trust": workforce_by_trust,
             "activities": activity_counts["verified"],
             "activities_by_trust": activity_counts,

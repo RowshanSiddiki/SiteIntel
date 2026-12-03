@@ -31,6 +31,7 @@ def assemble_report(
     sources: Iterable[tuple[Document, dict[str, str]]],
     *,
     trust_by_document: dict[int, str] | None = None,
+    confidence_by_document: dict[int, dict[str, float]] | None = None,
 ) -> tuple[dict, str]:
     grouped: dict[str, list[dict]] = {}
     source_rows = []
@@ -42,7 +43,8 @@ def assemble_report(
             if not item[0] or not item[1]:
                 continue
             trust = trust_by_document[document.id] if trust_by_document is not None else "verified"
-            key = (" ".join(item[0].casefold().split()), " ".join(item[1].casefold().split()), trust)
+            confidence = (confidence_by_document or {}).get(document.id, {}).get(label)
+            key = (" ".join(item[0].casefold().split()), " ".join(item[1].casefold().split()), trust, confidence)
             if key in seen:
                 seen[key].setdefault("additional_sources", []).append({
                     "document_id": document.id, "file_name": document.file_name,
@@ -52,6 +54,7 @@ def assemble_report(
                 "label": item[0], "value": item[1], "source_document_id": document.id,
                 "source_name": document.file_name,
                 **({"trust": trust_by_document[document.id]} if trust_by_document is not None else {}),
+                **({"confidence": confidence} if confidence is not None else {}),
             }
             seen[key] = row
             grouped.setdefault(_section(item[0]), []).append(row)

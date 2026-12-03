@@ -18,7 +18,6 @@
   const results = $("#report-results");
   const reviewForm = $("#review-form");
   const predictionsBox = $("#workspace-predictions");
-  const runPredictions = $("#run-project-predictions");
   const reportList = $("#report-list");
   const historyBox = $("#history-content");
   const overviewReports = $("#overview-reports");
@@ -28,6 +27,7 @@
   let previewUrl = null;
   let generation = 0;
   let uploadId = null;
+  const selectedReportId = predictionsBox?.dataset.reportId;
 
   const api = async (url, options = {}) => {
     const headers = new Headers(options.headers || {});
@@ -79,24 +79,23 @@
   };
 
   const renderReview = (data) => {
-    // Review applies only until the report is confirmed.
-    if (!results || data.reviewed) { hideReview(); return; }
+    if (!results) return;
     report = data;
     const container = $("#extracted-information");
     container.replaceChildren();
     $("#original-extracted-text").textContent = data.extracted_text;
     $("#ocr-empty-message").hidden = Object.keys(data.fields).length > 0;
-    $("#review-status").textContent = "Needs review";
+    $("#review-status").textContent = data.reviewed ? "Previously confirmed" : "Needs review";
     $("#confirm-report").hidden = !data.editable;
     $("#review-message").textContent = data.editable ? "" : "Only a project owner or editor can confirm information.";
     for (const [label, value] of Object.entries(data.fields)) {
       const wrapper = document.createElement("label");
       wrapper.textContent = label;
-      const input = document.createElement("input");
-      input.type = "text";
+      const input = document.createElement(label.startsWith("Site notes") ? "textarea" : "input");
+      if (input.tagName === "INPUT") input.type = "text";
       input.name = label;
       input.value = value;
-      input.maxLength = 2000;
+      input.maxLength = label.startsWith("Site notes") ? 4000 : 2000;
       input.readOnly = !data.editable;
       wrapper.append(input);
       container.append(wrapper);
@@ -111,7 +110,7 @@
       const data = await api(`/api/reports/documents/${id}`);
       if (!project || !project.documents.some((item) => item.id === id)) return;
       renderReview(data);
-      if (!data.reviewed) results?.scrollIntoView({ behavior: "smooth", block: "start" });
+      results?.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (failure) { message(error, failure.message); }
   };
 
@@ -123,7 +122,9 @@
   const inputList = (item) => {
     const list = document.createElement("ul");
     for (const field of Object.values(item.inputs)) {
-      text(list, "li", `${field.label}: ${field.value}${field.unit ? ` ${field.unit}` : ""} (${field.source === "ocr" ? "from report" : "entered by you"})`);
+      const source = field.source === "derived" ? "derived" : field.source === "manual" ? "reviewed entry" : field.source === "specification" ? "approved specification" : "report observation";
+      const trust = field.trust ? `, ${field.trust}` : field.source === "ocr" ? ", trust not recorded" : "";
+      text(list, "li", `${field.label}: ${field.value}${field.unit ? ` ${field.unit}` : ""} (${source}${trust}) — source date: ${field.source_date || "not recorded"}${field.confidence != null ? ` — OCR confidence: ${Math.round(field.confidence * 100)}%` : ""}${field.source_names?.length ? ` — ${field.source_names.join(", ")}` : ""}${field.report_ids?.length ? ` — report IDs: ${field.report_ids.join(", ")}` : ""}${field.evidence ? ` — ${field.evidence}` : ""}`);
     }
     return list;
   };
@@ -205,7 +206,7 @@
     overviewPredictions.replaceChildren();
     const href = overviewPredictions.dataset.href;
     for (const [key, title, glyph, format] of PREDICTION_CARDS) {
-      const item = data.current.find((entry) => entry.model_key === key);
+      const item = (data.overview_current ?? data.current).find((entry) => entry.model_key === key);
       const card = document.createElement("a");
       card.className = "ov-card";
       card.href = href;
@@ -230,9 +231,10 @@
     if (!predictionsBox) return;
     predictionsBox.replaceChildren();
     predictionsBox.parentElement.querySelectorAll(".earlier-predictions").forEach((item) => item.remove());
-    // The API returns exactly one current prediction per model, so a model can
-    // never show a result and a missing-information form together.
-    const current = data.current;
+    const saved = new Map(data.current.map((item) => [item.model_key, item]));
+    const current = data.input_status?.length
+      ? data.input_status.map((item) => saved.get(item.model_key) || item)
+      : data.current;
     if (!current.length) {
       text(predictionsBox, "p", "Upload documents and generate a daily report to see predictions.", "empty-copy");
       return;
@@ -240,12 +242,12 @@
     for (const item of current) {
       const card = document.createElement("article");
       card.className = "prediction-card";
-      if (item.reporting_date) text(card, "p", `${item.reporting_date} · ${item.source_trust === "unverified" ? "Includes unverified OCR" : "Verified sources"}`, "muted");
+      if (item.reporting_date) text(card, "p", `${item.reporting_date} · Version ${item.report_version}`, "muted");
       const head = document.createElement("div");
       head.className = "prediction-head";
       text(head, "h4", item.model_name);
       const complete = item.status === "complete";
-      text(head, "span", complete ? "Complete" : item.status === "unavailable" ? "Unavailable" : "Needs information", `prediction-status${complete ? "" : " pending"}`);
+      text(head, "span", complete ? "Complete" : "Unavailable", `prediction-status${complete ? "" : " pending"}`);
       card.append(head);
       text(card, "p", item.document_name, "muted");
       if (item.result) text(card, "strong", resultText(item), "result-value");
@@ -257,53 +259,20 @@
         card.append(details);
       }
       if (item.missing.length) {
-        text(card, "p", "More information is needed:");
-        const missingForm = document.createElement("form");
+        const explanation = document.createElement("details");
+        text(explanation, "summary", "Why this prediction is unavailable");
+        text(explanation, "p", "The report does not contain all required information:");
+        if (item.checked_sources?.length) {
+          text(explanation, "p", `Source documents checked: ${item.checked_sources.map((source) => source.name).join(", ")}.`, "muted");
+        }
+        const missingList = document.createElement("ul");
         for (const field of item.missing) {
-          const label = document.createElement("label");
-          label.textContent = `${field.label}${field.unit ? ` (${field.unit})` : ""} · Example: ${field.example}`;
-          let input;
-          if (field.options) {
-            input = document.createElement("select");
-            input.add(new Option("Select", ""));
-            for (const option of field.options) input.add(new Option(option, option));
-          } else {
-            input = document.createElement("input");
-            input.type = "number"; input.step = "any";
-            if (field.name !== "avg_temp_c") input.min = "0";
-          }
-          input.name = field.name; input.required = true; input.disabled = !data.editable;
-          label.append(input);
-          text(label, "small", field.reason, "field-help");
-          missingForm.append(label);
+          text(missingList, "li", `${field.label}${field.unit ? ` (${field.unit})` : ""}: ${field.reason}`);
         }
-        if (data.editable) {
-          const button = text(missingForm, "button", "Complete prediction", "button button-primary");
-          button.type = "submit";
-          missingForm.addEventListener("submit", async (event) => {
-            event.preventDefault();
-            if (button.disabled || !missingForm.reportValidity()) return;
-            button.disabled = true;
-            const values = {};
-            for (const field of item.missing) {
-              const value = missingForm.elements.namedItem(field.name).value;
-              values[field.name] = field.options ? value : Number(value);
-            }
-            try {
-              await api(`/api/predictions/${item.id}/complete`, json(values));
-              await refreshPredictions();
-            } catch (failure) { message(workspaceError, failure.message); button.disabled = false; }
-          });
-        }
-        card.append(missingForm);
-      } else if (data.editable && complete) {
-        const button = text(card, "button", "Run again", "text-button");
-        button.type = "button";
-        button.addEventListener("click", async () => {
-          button.disabled = true;
-          try { await api(`/api/predictions/${item.id}/rerun`, json({})); await refreshPredictions(); }
-          catch (failure) { message(workspaceError, failure.message); button.disabled = false; }
-        });
+        explanation.append(missingList);
+        card.append(explanation);
+      } else if (!complete && item.status !== "unavailable") {
+        text(card, "p", "Automatic prediction was not saved. Generate a new report or retry report processing.");
       }
       predictionsBox.append(card);
     }
@@ -327,9 +296,11 @@
     if (!project || !(predictionsBox || overviewPredictions)) return;
     const id = project.id;
     try {
-      const data = await api(`/api/projects/${id}/predictions`);
+      const predictionUrl = selectedReportId
+        ? `/api/projects/${id}/reports/${selectedReportId}/predictions`
+        : `/api/projects/${id}/predictions`;
+      const data = await api(predictionUrl);
       if (project?.id !== id) return;
-      if (runPredictions) runPredictions.disabled = !data.editable;
       renderPredictions(data);
       renderPredictionSummary(data);
       message(workspaceError, "");
@@ -342,21 +313,6 @@
       if (workspaceError) message(workspaceError, failure.message);
     }
   };
-
-  runPredictions?.addEventListener("click", async () => {
-    if (!project || runPredictions.disabled) return;
-    runPredictions.disabled = true;
-    message(workspaceError, "");
-    message($("#prediction-run-status"), "Running predictions…");
-    try {
-      const result = await api(`/api/projects/${project.id}/predictions/generate`, json({}));
-      await refreshPredictions();
-      message($("#prediction-run-status"), `Predictions updated for ${result.reporting_date}. Complete any missing information below.`);
-    } catch (failure) {
-      message($("#prediction-run-status"), "");
-      message(workspaceError, failure.message);
-    } finally { runPredictions.disabled = false; }
-  });
 
   const reportRow = (documentItem) => {
     const row = document.createElement("div"); row.className = "reports-document";
@@ -382,8 +338,8 @@
     statusIcon.setAttribute("aria-label", `Processing status: ${statusText}`);
     statusIcon.append(smallIcon(status === "completed" ? "check" : status === "failed" ? "error" : "clock"));
     row.append(statusIcon);
-    if ((!documentItem.reporting_date || !documentItem.processing_status) && !documentItem.reviewed) {
-      const button = text(row, "button", "Review", "text-button");
+    if (!documentItem.processing_status || documentItem.processing_status === "completed") {
+      const button = text(row, "button", documentItem.reviewed ? "Review again" : "Review", "text-button");
       button.type = "button"; button.addEventListener("click", () => openReport(documentItem.id));
     }
     return row;

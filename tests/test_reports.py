@@ -24,6 +24,17 @@ class ConstructionReportTests(unittest.TestCase):
         )
     )
 
+    def test_multiline_rainfall_is_preserved_without_inventing_daily_total(self):
+        fields = extract_report_fields(
+            "Rainfall after 3 PM:\nApproximately 6 mm\n"
+            "Morning:\nTemperature: 29°C\nAfternoon:\nTemperature: 31°C"
+        )
+        self.assertEqual(fields["Rainfall after 3 PM"], "Approximately 6 mm")
+        self.assertEqual(fields["Morning temperature"], "29°C")
+        self.assertEqual(fields["Afternoon temperature"], "31°C")
+        self.assertNotIn("Rainfall", fields)
+        self.assertNotIn("Average temperature", fields)
+
     def setUp(self):
         self.upload_directory = tempfile.TemporaryDirectory()
         self.app = create_app(

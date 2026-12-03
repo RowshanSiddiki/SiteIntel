@@ -2,6 +2,7 @@
 import json
 import ipaddress
 import logging
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,6 +15,20 @@ logger = logging.getLogger(__name__)
 
 class LLMError(RuntimeError):
     """The language model could not produce a usable response."""
+
+
+class LLMTemporaryError(LLMError):
+    def __init__(self, retry_after: float | None = None):
+        super().__init__("The language model is temporarily unavailable. Please try again shortly.")
+        self.retry_after = retry_after
+
+
+class LLMRateLimitError(LLMTemporaryError):
+    pass
+
+
+class LLMContextLimitError(LLMError):
+    """The provider rejected the request because it exceeded a size limit."""
 
 
 @dataclass(frozen=True)
@@ -146,16 +161,38 @@ def generate_with_tools(
             ))
     except urllib.error.HTTPError as error:
         try:
-            detail = error.read(300).decode("utf-8", "replace")
+            detail = error.read(4096).decode("utf-8", "replace")
         except OSError:
             detail = ""
-        logger.error("LLM provider returned HTTP %s: %s", error.code, detail)
+        try:
+            provider_error = json.loads(detail).get("error", {})
+            code = provider_error.get("code") if isinstance(provider_error, dict) else None
+            code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", code) else "unknown"
+        except (ValueError, AttributeError):
+            code = "unknown"
+        if error.code == 429:
+            retry_after = None
+            try:
+                retry_after = float((error.headers or {}).get("Retry-After", ""))
+            except (TypeError, ValueError):
+                match = re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*s", detail, re.I)
+                if match:
+                    retry_after = float(match.group(1))
+            logger.warning("Agent LLM provider HTTP 429 (code=%s, retry_after=%s seconds, request_bytes=%s)",
+                           code, retry_after, len(payload))
+            raise LLMRateLimitError(retry_after) from error
+        if error.code == 413:
+            logger.warning("Agent LLM provider HTTP 413 (code=%s, request_bytes=%s)", code, len(payload))
+            raise LLMContextLimitError("The language model request is too large.") from error
+        logger.error("Agent LLM provider HTTP %s (code=%s, request_bytes=%s)", error.code, code, len(payload))
+        if error.code in (500, 502, 503, 504):
+            raise LLMTemporaryError() from error
         raise LLMError("The language model request failed.") from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         logger.error("LLM provider unreachable (%s)", type(error).__name__)
-        raise LLMError("The language model could not be reached.") from error
+        raise LLMTemporaryError() from error
     except (ValueError, KeyError, IndexError, TypeError) as error:
-        logger.error("LLM provider returned an unexpected tool response")
+        logger.error("LLM provider returned an unexpected tool response (%s)", type(error).__name__)
         raise LLMError("The language model returned an unexpected response.") from error
     if not (content and content.strip()) and not tool_calls:
         raise LLMError("The language model returned an empty answer.")

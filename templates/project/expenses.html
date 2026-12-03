@@ -20,11 +20,12 @@
   <div class="fa-kpis">
     <div class="fa-kpi"><div class="fa-kpi-head"><span>Daily Reports</span><span class="fa-kpi-icon">{{ icon("file-text", 18) }}</span></div><strong>{{ kpis.reports }}</strong><small>Current reports in range</small></div>
     <div class="fa-kpi"><div class="fa-kpi-head"><span>Recorded Expenses</span><span class="fa-kpi-icon">{{ icon("wallet", 18) }}</span></div><strong>{% if kpis.expenses is not none %}{{ kpis.expense_unit }} {{ "{:,.0f}".format(kpis.expenses) }}{% else %}—{% endif %}</strong><small>Verified expenses</small></div>
-    <div class="fa-kpi"><div class="fa-kpi-head"><span>Latest Workforce</span><span class="fa-kpi-icon">{{ icon("user", 18) }}</span></div><strong>{{ kpis.workforce if kpis.workforce is not none else '—' }}</strong><small>Verified workers</small></div>
+    <div class="fa-kpi"><div class="fa-kpi-head"><span>Latest Workforce</span><span class="fa-kpi-icon">{{ icon("user", 18) }}</span></div><strong>{{ kpis.workforce if kpis.workforce is not none else '—' }}</strong><small>Verified workers{% if kpis.workforce_date %} · {{ kpis.workforce_date }}{% endif %}</small></div>
     <div class="fa-kpi"><div class="fa-kpi-head"><span>Activities Completed</span><span class="fa-kpi-icon">{{ icon("check", 18) }}</span></div><strong>{{ kpis.activities if kpis.activities is not none else '—' }}</strong><small>Verified activities in range</small></div>
   </div>
 
   <p class="fa-trust">{{ icon("file-search", 16) }} Verified and unverified report data are displayed separately.</p>
+  {% if finance_data.excluded_source_count %}<p class="fa-trust">{{ icon("file-search", 16) }} Report only values may be repeated, date-mismatched or assumed; they are not verified for the report date and are excluded from verified totals.</p>{% endif %}
   <div class="fa-grid">
     <section class="fa-card"><h2>Daily Expense Trend</h2><div class="fa-chart" data-chart="expense" data-type="area"></div></section>
     <section class="fa-card"><h2>Labour Distribution</h2><div class="fa-chart" data-chart="labour" data-type="stack"></div></section>
@@ -51,4 +52,4 @@
   {% endif %}
 </div>
 {% endblock %}
-{% block page_scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='css/expenses.css', v='20261202-analytics') }}"><script defer src="{{ url_for('static', filename='js/expenses.js', v='20261202-analytics') }}"></script>{% endblock %}
+{% block page_scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='css/expenses.css', v='20261203-report-only') }}"><script defer src="{{ url_for('static', filename='js/expenses.js', v='20261203-report-only') }}"></script>{% endblock %}

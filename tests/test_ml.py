@@ -186,19 +186,16 @@ class ModelPredictionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "threshold"):
             predict_delay_risk(DELAY_INPUTS, threshold=1.1, registry=registry)
 
-    def test_authenticated_dashboard_has_three_distinct_manual_forms(self):
+    def test_authenticated_prediction_page_has_no_manual_model_forms(self):
         self._login()
         response = self.client.get("/dashboard/ml/")
         self.assertEqual(response.status_code, 200)
         page = response.get_data(as_text=True)
-        for field in CEMENT_INPUTS:
-            self.assertIn(f'name="{field}"', page)
-        for field in CONCRETE_INPUTS:
-            self.assertIn(f'name="{field}"', page)
-        for field in DELAY_INPUTS:
-            self.assertIn(f'name="{field}"', page)
-        self.assertEqual(page.count('class="ml-form"'), 3)
-        self.assertIn("not an optimized threshold", page)
+        self.assertNotIn('class="ml-form"', page)
+        self.assertNotIn('id="prediction-project"', page)
+        for field in (*CEMENT_INPUTS, *CONCRETE_INPUTS, *DELAY_INPUTS):
+            self.assertNotIn(f'name="{field}"', page)
+        self.assertIn('id="prediction-projects"', page)
 
     def test_ml_page_requires_authentication(self):
         response = self.client.get("/dashboard/ml/")

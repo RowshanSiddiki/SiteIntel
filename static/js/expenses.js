@@ -36,13 +36,14 @@
     const power = 10 ** Math.floor(Math.log10(max));
     return [1, 2, 2.5, 5, 10].map((m) => m * power).find((v) => v >= max);
   };
-  const trust = (series) => series.trust === "unverified" ? "unverified" : "verified";
+  const trust = (series) => ["unverified", "report_only"].includes(series.trust) ? series.trust : "verified";
   const hasData = (chart) => chart && chart.dates.length &&
     chart.series.some((s) => s.values.some((v) => v !== null && v !== undefined));
 
   function render(host) {
     const key = host.dataset.chart;
-    const chart = charts[key];
+    const chart = host.dataset.group !== undefined ? charts[key].groups[Number(host.dataset.group)] : charts[key];
+    const patternKey = host.dataset.group !== undefined ? `${key}-${host.dataset.group}` : key;
     host.replaceChildren();
     if (!hasData(chart)) {
       const empty = document.createElement("div");
@@ -75,7 +76,7 @@
       ...s, index, color: COLORS[names.indexOf(s.name) % COLORS.length], trust: trust(s),
     }));
     const visible = all.filter((s) => !hidden.has(s.index));
-    const groups = ["verified", "unverified"].filter((level) => all.some((s) => s.trust === level));
+    const groups = ["verified", "unverified", "report_only"].filter((level) => all.some((s) => s.trust === level));
     const range = (axis) => {
       const items = visible.filter((s) => (s.axis === "right") === (axis === "right"));
       const values = stacked && axis === "left"
@@ -107,11 +108,11 @@
 
     const svg = el("svg", {
       viewBox: `0 0 ${width} ${height}`, class: "fa-plot", role: "img",
-      "aria-label": `${host.closest(".fa-card").querySelector("h2").textContent}, verified and unverified data shown separately`,
+      "aria-label": `${host.closest(".fa-card").querySelector("h2").textContent}, verified, unverified and report-only data shown separately`,
     });
     const defs = el("defs", {}, svg);
-    all.filter((s) => s.trust === "unverified").forEach((s) => {
-      const pattern = el("pattern", { id: `fa-${key}-${s.index}`, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
+    all.filter((s) => s.trust !== "verified").forEach((s) => {
+      const pattern = el("pattern", { id: `fa-${patternKey}-${s.index}`, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: `rotate(${s.trust === "report_only" ? -45 : 45})` }, defs);
       el("rect", { width: 6, height: 6, fill: "#fff" }, pattern);
       el("line", { x1: 0, y1: 0, x2: 0, y2: 6, stroke: s.color, "stroke-width": 3 }, pattern);
     });
@@ -135,7 +136,7 @@
       const positions = stacked ? groups : all.map((s) => s.index);
       const bw = Math.min(25, slot * .72 / Math.max(positions.length, 1));
       chart.dates.forEach((_, i) => {
-        const bases = { verified: 0, unverified: 0 };
+        const bases = { verified: 0, unverified: 0, report_only: 0 };
         visible.forEach((s) => {
           const value = s.values[i];
           if (value === null || value === undefined) return;
@@ -145,7 +146,7 @@
           const by = y(base + value);
           el("rect", {
             x: bx, y: by, width: Math.max(bw - 2, 1), height: Math.max(y(base) - by, 0), rx: 2,
-            fill: s.trust === "unverified" ? `url(#fa-${key}-${s.index})` : s.color,
+            fill: s.trust !== "verified" ? `url(#fa-${patternKey}-${s.index})` : s.color,
           }, svg);
           bases[s.trust] += value;
         });
@@ -156,9 +157,9 @@
         const points = s.values.map((v, i) => v === null || v === undefined ? null : [x(i), y(v, axis)]);
         const path = points.map((p, i) => p ? `${i && points[i - 1] ? "L" : "M"}${p[0]},${p[1]}` : "").join(" ");
         el("path", { d: path, fill: "none", stroke: s.color, "stroke-width": 2.5, "stroke-linejoin": "round",
-          "stroke-dasharray": s.trust === "unverified" ? "5 4" : "none" }, svg);
+          "stroke-dasharray": s.trust === "report_only" ? "2 4" : s.trust === "unverified" ? "5 4" : "none" }, svg);
         points.forEach((p) => p && el("circle", {
-          cx: p[0], cy: p[1], r: 3.5, fill: s.trust === "unverified" ? "#fff" : s.color,
+          cx: p[0], cy: p[1], r: 3.5, fill: s.trust !== "verified" ? "#fff" : s.color,
           stroke: s.color, "stroke-width": 2,
         }, svg));
       });
@@ -198,7 +199,7 @@
       group.className = `fa-legend-group is-${level}`;
       const title = document.createElement("span");
       title.className = "fa-legend-label";
-      title.textContent = level === "verified" ? "Verified" : "Unverified";
+      title.textContent = level === "verified" ? "Verified" : level === "unverified" ? "Unverified" : "Report only";
       group.append(title);
       all.filter((s) => s.trust === level).forEach((s) => {
         const button = document.createElement("button");
@@ -223,6 +224,17 @@
     host.append(svg, tip, legend, caption);
   }
 
+  const materialHost = document.querySelector('.fa-chart[data-chart="material"]');
+  if (materialHost && charts.material.groups?.length) {
+    materialHost.dataset.group = "0";
+    let previous = materialHost;
+    charts.material.groups.slice(1).forEach((_, index) => {
+      const host = materialHost.cloneNode(false);
+      host.dataset.group = String(index + 1);
+      previous.after(host);
+      previous = host;
+    });
+  }
   document.querySelectorAll(".fa-chart").forEach((host) => {
     render(host);
     let lastWidth = host.clientWidth;

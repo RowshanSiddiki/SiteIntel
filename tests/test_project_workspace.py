@@ -101,7 +101,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.assertLess(html.index("Generated Reports"), html.index("Uploaded Documents"))
         self.assertIn('id="builder-generate"', html)
         self.assertIn("Generate Daily Report", html)
-        self.assertIn("Run ML Predictions", html)
+        self.assertIn("View ML Predictions", html)
         self.assertNotIn('id="builder-date-caption"', html)
 
     def test_correct_confirm_and_revert_creates_truthful_history(self):
@@ -255,13 +255,13 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(original.status_code, 200)
         original.close()
         repeated = self.client.post(
-            f"/api/reports/projects/{self.project_id}/builder/generate",
+            f"/api/reports/projects/{self.project_id}/builder/retry",
             json={"reporting_date": reporting_date},
         )
         self.assertEqual(repeated.status_code, 201, repeated.json)
         self.assertEqual(repeated.json["report"]["id"], generated.json["report"]["id"])
         with self.app.app_context():
-            self.assertEqual(db.session.query(DailyConstructionReport).count(), 2)
+            self.assertEqual(db.session.query(DailyConstructionReport).count(), generated.json["report"]["version"])
             self.assertEqual(
                 db.session.query(DocumentPrediction).filter_by(
                     document_id=generated_document_id
@@ -281,7 +281,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(confirmed.status_code, 200)
 
         with patch(
-            "siteintel.reports.automation.generate_for_document",
+            "siteintel.reports.automation.collect_report_inputs",
             side_effect=RuntimeError("test-only prediction failure"),
         ):
             response = self.client.post(
@@ -397,7 +397,10 @@ class ProjectWorkspaceTests(unittest.TestCase):
         self.assertEqual(answer.json["status"], "no_answer")
 
         self.assertEqual(self.client.post(f"{base}/{generated_id}/process?force=1").json["status"], "completed")
-        self.assertEqual(self.client.post(generate_url, json={"reporting_date": reporting_date}).json["index_status"], "completed")
+        self.assertEqual(self.client.post(
+            f"/api/reports/projects/{self.project_id}/builder/retry",
+            json={"reporting_date": reporting_date},
+        ).json["index_status"], "completed")
         with self.app.app_context():
             self.assertEqual(db.session.query(DailyConstructionReport).count(), 1)
             self.assertEqual(db.session.query(DocumentChunk).filter_by(document_id=generated_id).count(), count)

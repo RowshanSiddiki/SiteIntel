@@ -159,6 +159,7 @@ def project_section(project_id, section):
         context["report_groups"] = [
             (day, list(versions)) for day, versions in groupby(reports, key=lambda report: report.reporting_date)
         ]
+        context["latest_report_id"] = max((report.id for report in reports if report.is_current), default=None)
     if section == "settings":
         context["can_manage"] = get_owned_project(current_user.id, project.id) is not None
     return render_template(WORKSPACE_SECTIONS[section][2], **context)

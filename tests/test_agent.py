@@ -1,6 +1,8 @@
 import json
+import io
 import tempfile
 import unittest
+import urllib.error
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
@@ -14,6 +16,7 @@ from siteintel.documents import llm
 from siteintel.documents.llm import LLMError, ToolCall, ToolResponse
 from siteintel.documents.settings import LLMSettings
 from siteintel.extensions import db
+from siteintel.ml.document_predictions import collect_report_inputs
 from siteintel.ml.models import DocumentPrediction, PredictionHead
 from siteintel.projects.models import (
     Document,
@@ -181,6 +184,125 @@ class AgentTests(unittest.TestCase):
             [{"role": "user", "content": "Overview"}],
         )
 
+    def test_agent_retries_rate_limited_tool_response_without_repeating_tool(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps({"choices": [{"message": {"content": "Progress is on track."}}]}).encode()
+
+        failure = urllib.error.HTTPError(
+            "https://example.test", 429, "rate limited", {},
+            io.BytesIO(b'{"error":{"code":"rate_limit_exceeded","message":"Please try again in 1.25s"}}'),
+        )
+        with patch("siteintel.agent.service.settings.llm_settings", return_value=LLMSettings("k", "m", "https://example.test", 60)), \
+             patch("siteintel.documents.llm.urllib.request.build_opener") as opener, \
+             patch("siteintel.agent.service.execute_tool", return_value={"status": "on track"}) as execute, \
+             patch("siteintel.agent.service.time.sleep") as sleep:
+            tool_response = json.dumps({"choices": [{"message": {
+                "content": None, "tool_calls": [{"id": "summary", "function": {
+                    "name": "get_project_overview", "arguments": "{}",
+                }}],
+            }}]}).encode()
+            class ToolResult(FakeResponse):
+                def read(self):
+                    return tool_response
+            opener.return_value.open.side_effect = [ToolResult(), failure, FakeResponse()]
+            with self.app.app_context():
+                answer, actions = run_agent(self.project_id, "Tell me the progress summary.")
+        self.assertEqual(answer, "Progress is on track.")
+        self.assertEqual(len(actions), 1)
+        execute.assert_called_once()
+        self.assertAlmostEqual(sleep.call_args.args[0], 1.35)
+        self.assertEqual(opener.return_value.open.call_count, 3)
+
+    def test_size_recovery_keeps_followup_and_tool_sequence(self):
+        captured = []
+        calls = 0
+        def generate(_config, messages, _tools):
+            nonlocal calls
+            calls += 1
+            captured.append(json.loads(json.dumps(messages)))
+            if calls == 1:
+                return ToolResponse(None, [ToolCall("report-1", "get_daily_reports", {})])
+            if calls == 2:
+                raise llm.LLMContextLimitError("too large")
+            return ToolResponse("Today's risk is not recorded.", [])
+        history = [{"role": "user" if index % 2 == 0 else "assistant", "content": "previous " * 400}
+                   for index in range(20)]
+        result = {"reports": [{"id": index, "text": "detail " * 200} for index in range(20)]}
+        with patch("siteintel.agent.service.settings.llm_settings", return_value=object()), \
+             patch("siteintel.agent.service.llm.generate_with_tools", side_effect=generate), \
+             patch("siteintel.agent.service.execute_tool", return_value=result) as execute:
+            with self.app.app_context():
+                answer, events = run_agent(self.project_id, "What is the daily risk today?", history)
+        self.assertEqual(answer, "Today's risk is not recorded.")
+        execute.assert_called_once()
+        self.assertEqual(len(events), 1)
+        self.assertLess(len(json.dumps(captured[2])), len(json.dumps(captured[1])))
+        self.assertIn({"role": "user", "content": "What is the daily risk today?"}, captured[2])
+        self.assertEqual(captured[2][-2]["tool_calls"][0]["id"], captured[2][-1]["tool_call_id"])
+        self.assertIn("condensed_notice", json.loads(captured[2][-1]["content"]))
+
+    def test_provider_errors_are_classified_and_logged_without_prompt_contents(self):
+        config = LLMSettings("k", "m", "https://example.test", 60)
+        messages = [{"role": "user", "content": "private prompt"}]
+        def error(status, body, headers=None):
+            return urllib.error.HTTPError("https://example.test", status, "failure", headers or {}, io.BytesIO(body))
+        cases = [
+            (error(413, b'{"error":{"code":"rate_limit_exceeded","message":"private prompt"}}'), llm.LLMContextLimitError),
+            (error(503, b'{"error":{"code":"unavailable"}}'), llm.LLMTemporaryError),
+            (error(400, b'{"error":{"code":"invalid_request"}}'), llm.LLMError),
+        ]
+        for failure, expected in cases:
+            with self.subTest(status=failure.code), \
+                 patch("siteintel.documents.llm.urllib.request.build_opener") as opener, \
+                 self.assertLogs("siteintel.documents.llm", level="WARNING") as logs:
+                opener.return_value.open.side_effect = failure
+                with self.assertRaises(expected):
+                    llm.generate_with_tools(config, messages, [])
+                self.assertNotIn("private prompt", " ".join(logs.output))
+                self.assertIn(str(failure.code), " ".join(logs.output))
+        with patch("siteintel.agent.service.settings.llm_settings", return_value=config), \
+             patch("siteintel.agent.service.llm.generate_with_tools", side_effect=llm.LLMRateLimitError(46)) as generate, \
+             patch("siteintel.agent.service.time.sleep") as sleep:
+            response = self.post_chat({"message": "Give me a short answer."})
+        self.assertEqual(response.status_code, 503)
+        generate.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_followups_and_temporary_failures_do_not_duplicate_history(self):
+        with patch("siteintel.agent.service.settings.llm_settings", return_value=object()), \
+             patch("siteintel.agent.service.time.sleep"), \
+             patch("siteintel.agent.service.llm.generate_with_tools", side_effect=[
+                 ToolResponse("Progress summary.", []),
+                 llm.LLMRateLimitError(0), ToolResponse("No risk was recorded.", []),
+                 ToolResponse("No risk recorded.", []),
+             ]) as generate:
+            first = self.post_chat({"message": "Tell me the progress summary."})
+            conversation_id = first.json["conversation"]["id"]
+            second = self.post_chat({"message": "What is the daily risk today?", "conversation_id": conversation_id})
+            third = self.post_chat({"message": "Give me a short answer.", "conversation_id": conversation_id})
+        self.assertEqual([first.status_code, second.status_code, third.status_code], [200, 200, 200])
+        history = self.client.get(f"/api/projects/{self.project_id}/agent/conversations/{conversation_id}").json["messages"]
+        self.assertEqual(len(history), 6)
+        self.assertEqual(generate.call_args_list[-1].args[1][-1]["content"], "Give me a short answer.")
+
+    def test_persistent_rate_limit_does_not_save_or_duplicate_a_turn(self):
+        with patch("siteintel.agent.service.settings.llm_settings", return_value=object()), \
+             patch("siteintel.agent.service.time.sleep") as sleep, \
+             patch("siteintel.agent.service.llm.generate_with_tools", side_effect=llm.LLMRateLimitError(0)) as generate:
+            response = self.post_chat({"message": "What is the daily risk today?"})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(generate.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        with self.app.app_context():
+            self.assertEqual(db.session.scalar(db.select(db.func.count(AgentConversation.id))), 0)
+
     def test_rag_tool_uses_project_retrieval_and_returns_cited_source_link(self):
         with self.app.app_context():
             document = self.add_document(name="foundation-spec.pdf")
@@ -327,6 +449,94 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(len(result["predictions"]), 1)
         self.assertEqual(result["predictions"][0]["result"]["prediction"], 12.5)
         self.assertIn("no model was run", result["note"])
+
+    def test_ml_tool_matches_latest_report_workspace_predictions(self):
+        with self.app.app_context():
+            earlier = self.add_document(name="older-report.pdf")
+            newest = self.add_document(name="newest-report.pdf")
+            old_report = DailyConstructionReport(project_id=self.project_id, reporting_date=date(2026, 11, 19),
+                                                 version=1, created_by_id=self.user_ids["owner"],
+                                                 document_id=earlier.id, fields={}, report_text="Older")
+            latest = DailyConstructionReport(project_id=self.project_id, reporting_date=date(2026, 11, 20),
+                                              version=2, created_by_id=self.user_ids["owner"],
+                                              document_id=newest.id, fields={}, report_text="Latest")
+            db.session.add_all([old_report, latest])
+            db.session.flush()
+            old = DocumentPrediction(
+                document_id=earlier.id, created_by_id=self.user_ids["owner"],
+                model_key="cement_demand", input_hash="old", status="complete",
+                inputs={}, missing={}, result={"predicted_consumption_tonnes": 99},
+            )
+            db.session.add(old)
+            automatic_inputs, automatic_missing = collect_report_inputs(latest, "cement_demand")
+            automatic = DocumentPrediction(
+                document_id=newest.id, created_by_id=self.user_ids["owner"],
+                model_key="cement_demand", input_hash="automatic", status="missing_information",
+                inputs=automatic_inputs, missing=automatic_missing, result=None,
+            )
+            db.session.add(automatic)
+            for index, key in enumerate(("cement_demand", "concrete_strength", "delay_risk")):
+                db.session.add(DocumentPrediction(
+                    document_id=newest.id, created_by_id=self.user_ids["owner"],
+                    model_key=key, input_hash=f"workspace-{index}", status="complete",
+                    inputs={"cement": {"value": 1, "source": "manual", "workflow": "report_workspace"}},
+                    missing={}, result={"value": index + 10},
+                ))
+            db.session.flush()
+            db.session.add(PredictionHead(document_id=earlier.id, model_key="cement_demand", prediction_id=old.id))
+            db.session.add(PredictionHead(document_id=newest.id, model_key="cement_demand", prediction_id=automatic.id))
+            db.session.commit()
+            count_before = db.session.scalar(db.select(db.func.count()).select_from(DocumentPrediction))
+            with patch("siteintel.ml.document_predictions.predict_cement_demand", side_effect=AssertionError("model ran")):
+                result = execute_tool(self.project_id, "get_ml_predictions", {})
+                summary = execute_tool(self.project_id, "generate_project_summary", {})
+                filtered = execute_tool(self.project_id, "get_ml_predictions", {"model_key": "cement_demand"})
+            self.assertEqual(len(result["predictions"]), 3)
+            self.assertTrue(all(item["report_version"] == 2 for item in result["predictions"]))
+            self.assertEqual(filtered["predictions"][0]["result"]["value"], 10)
+            self.assertEqual(len(summary["current_predictions"]), 3)
+            self.assertTrue(all(item["input_sources"] == ["manual"] for item in summary["current_predictions"]))
+            self.assertEqual(execute_tool(self.other_project_id, "get_ml_predictions", {})["predictions"], [])
+            responses = [
+                ToolResponse(None, [ToolCall("predictions-1", "get_ml_predictions", {})]),
+                ToolResponse("Latest saved predictions.", []),
+            ]
+            with patch("siteintel.agent.service.settings.llm_settings", return_value=object()), \
+                 patch("siteintel.agent.service.llm.generate_with_tools", side_effect=responses):
+                _, actions = run_agent(self.project_id, "What are the current predictions?", [
+                    {"role": "assistant", "content": "The older cement prediction was 99."},
+                ])
+            self.assertEqual({p["id"] for p in actions[0]["result"]["predictions"]},
+                             {p["id"] for p in result["predictions"]})
+            self.assertEqual(db.session.scalar(db.select(db.func.count()).select_from(DocumentPrediction)), count_before)
+        dashboard = self.client.get(f"/api/projects/{self.project_id}/predictions").json["overview_current"]
+        self.assertEqual({item["id"] for item in result["predictions"]}, {item["id"] for item in dashboard})
+
+    def test_ml_tool_falls_back_to_safe_automatic_prediction_for_latest_report(self):
+        with self.app.app_context():
+            document = self.add_document(name="automatic-report.pdf")
+            report = DailyConstructionReport(
+                project_id=self.project_id, reporting_date=date(2026, 12, 3), version=1,
+                created_by_id=self.user_ids["owner"], document_id=document.id, fields={}, report_text="Report",
+            )
+            db.session.add(report)
+            db.session.flush()
+            inputs, missing = collect_report_inputs(report, "cement_demand")
+            automatic = DocumentPrediction(
+                document_id=document.id, created_by_id=self.user_ids["owner"],
+                model_key="cement_demand", input_hash="automatic", status="missing_information",
+                inputs=inputs, missing=missing, result=None,
+            )
+            db.session.add(automatic)
+            db.session.flush()
+            db.session.add(PredictionHead(document_id=document.id, model_key="cement_demand",
+                                          prediction_id=automatic.id))
+            db.session.commit()
+            prediction = execute_tool(self.project_id, "get_ml_predictions", {})["predictions"]
+            self.assertEqual(len(prediction), 1)
+            self.assertEqual(prediction[0]["id"], automatic.id)
+            self.assertEqual(prediction[0]["status"], "missing_information")
+            self.assertTrue(prediction[0]["missing"])
 
     def test_expense_tool_calculates_payments_and_uploaded_bill_status(self):
         with self.app.app_context():

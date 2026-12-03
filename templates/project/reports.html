@@ -5,7 +5,7 @@
   <div class="panel-head reports-panel-head">
     <h2>Daily reports</h2>
     <a class="reports-builder-link" href="{{ url_for('dashboard.project_section', project_id=project.id, section='report-builder') }}" title="Open Report Builder">
-      {{ icon("plus", 16) }}<span>Report Builder</span>
+      {{ icon("plus", 16) }}<span>Upload documents / Generate report</span>
     </a>
   </div>
   <div class="reports-cards">
@@ -14,8 +14,9 @@
       <h3>{{ day.isoformat() }}</h3>
       {% for report in versions if report.is_current %}
       <div class="reports-version is-current">
-        <div class="reports-version-info"><span class="reports-current">Current</span><small>Version {{ report.version }} · {{ report.source_documents|length }} source{{ '' if report.source_documents|length == 1 else 's' }}</small></div>
+        <div class="reports-version-info"><span class="reports-current">{{ "Latest" if report.id == latest_report_id else "Current" }}</span><small>Version {{ report.version }} · {{ report.source_documents|length }} source{{ '' if report.source_documents|length == 1 else 's' }}</small></div>
         <div class="reports-actions">
+          <a class="text-link" href="{{ url_for('dashboard.daily_report_detail', project_id=project.id, report_id=report.id) }}#report-predictions">View predictions</a>
           <a class="builder-icon-action" href="{{ url_for('dashboard.daily_report_detail', project_id=project.id, report_id=report.id) }}" title="Preview {{ day }} version {{ report.version }}" aria-label="Preview {{ day }} version {{ report.version }}">{{ icon("eye", 17) }}</a>
           <a class="builder-icon-action" href="{{ url_for('reports.download_daily_report', project_id=project.id, report_id=report.id) }}" title="Download PDF {{ day }} version {{ report.version }}" aria-label="Download PDF {{ day }} version {{ report.version }}">{{ icon("download", 17) }}</a>
         </div>
@@ -29,6 +30,7 @@
         <div class="reports-version">
           <div class="reports-version-info"><small>Version {{ report.version }} · {{ report.source_documents|length }} source{{ '' if report.source_documents|length == 1 else 's' }}</small></div>
           <div class="reports-actions">
+            <a class="text-link" href="{{ url_for('dashboard.daily_report_detail', project_id=project.id, report_id=report.id) }}#report-predictions">View predictions</a>
             <a class="builder-icon-action" href="{{ url_for('dashboard.daily_report_detail', project_id=project.id, report_id=report.id) }}" title="Preview {{ day }} version {{ report.version }}" aria-label="Preview {{ day }} version {{ report.version }}">{{ icon("eye", 17) }}</a>
             <a class="builder-icon-action" href="{{ url_for('reports.download_daily_report', project_id=project.id, report_id=report.id) }}" title="Download PDF {{ day }} version {{ report.version }}" aria-label="Download PDF {{ day }} version {{ report.version }}">{{ icon("download", 17) }}</a>
           </div>

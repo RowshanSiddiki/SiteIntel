@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy import case, func
 
 from siteintel.extensions import db
-from siteintel.ml.document_predictions import serialize as serialize_prediction
+from siteintel.ml.document_predictions import latest_report_predictions, serialize as serialize_prediction
 from siteintel.ml.models import DocumentPrediction, PredictionHead
 from siteintel.projects.models import (
     Document,
@@ -369,6 +369,20 @@ def _compact_report_fields(fields: Any) -> dict:
 
 
 def _ml_predictions(project_id: int, arguments: dict) -> dict:
+    report, selected = latest_report_predictions(project_id)
+    if report is not None:
+        records = [record for record in selected
+                   if not arguments.get("model_key") or record.model_key == arguments["model_key"]]
+        return {
+            "predictions": [
+                {**serialize_prediction(record),
+                 "model_name": MODEL_NAMES.get(record.model_key, record.model_key),
+                 "report_id": report.id, "report_version": report.version,
+                 "reporting_date": report.reporting_date.isoformat()}
+                for record in records
+            ],
+            "note": "Saved predictions for the latest report; inputs identify user-entered and observed values. No model was run.",
+        }
     query = (
         db.select(DocumentPrediction)
         .join(PredictionHead, PredictionHead.prediction_id == DocumentPrediction.id)
@@ -720,7 +734,15 @@ def _project_summary(project_id: int) -> dict:
             {
                 "model_name": item["model_name"],
                 "model_key": item.get("model_key"),
+                "status": item.get("status"),
                 "result": item.get("result"),
+                "report_id": item.get("report_id"),
+                "report_version": item.get("report_version"),
+                "reporting_date": item.get("reporting_date"),
+                "input_sources": sorted({value.get("source") or "unknown"
+                                         for value in item.get("inputs", {}).values()}),
+                "input_trust": sorted({value.get("trust") or "unspecified"
+                                       for value in item.get("inputs", {}).values()}),
             }
             for item in _ml_predictions(project_id, {})["predictions"][:6]
         ],

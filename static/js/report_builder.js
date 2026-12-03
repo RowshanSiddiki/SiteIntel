@@ -18,9 +18,12 @@
   let busy = false;
   let loadId = 0;
   let recoveryDate = null;
+  let currentReports = new Map();
   const openDates = new Set();
   const openVersions = new Set();
   const openDuplicates = new Set();
+  const reprocessDialog = $("#builder-reprocess-dialog");
+  let reprocessPreview = null;
 
   function updateControls() {
     button.disabled = !editable || busy;
@@ -29,6 +32,7 @@
     retry.disabled = busy;
     generate.disabled = !editable || busy;
     document.querySelectorAll(".builder-retry-date").forEach((item) => { item.disabled = busy; });
+    document.querySelectorAll(".builder-reprocess-document").forEach((item) => { item.disabled = busy || !editable; });
     dropzone.classList.toggle("is-disabled", !editable || busy);
   }
   function node(tag, className, value) {
@@ -123,9 +127,98 @@
     link.target = "_blank";
     link.rel = "noopener";
     actions.append(link);
+    if (editable && (!item.processing_status || item.processing_status === "completed") && item.reporting_date) {
+      const reprocess = node("button", "text-button builder-reprocess-document", "Reprocess");
+      reprocess.type = "button";
+      reprocess.disabled = busy;
+      reprocess.addEventListener("click", () => previewReprocessing(item));
+      actions.append(reprocess);
+    }
     row.append(head, actions);
     return row;
   }
+  async function previewReprocessing(item) {
+    if (busy) return;
+    busy = true;
+    updateControls();
+    message("#builder-error", "");
+    message("#builder-status", "Reprocessing original document for preview…");
+    try {
+      const data = await api(`/api/reports/documents/${item.id}/reprocess/preview`, { method: "POST" });
+      reprocessPreview = data;
+      $("#builder-reprocess-name").textContent = data.file_name;
+      $("#builder-reprocess-review-warning").hidden = !data.reviewed;
+      $("#builder-reprocess-generate").checked = false;
+      $("#builder-reprocess-text").textContent = data.extracted_text;
+      const fields = $("#builder-reprocess-fields");
+      fields.replaceChildren();
+      const list = node("dl", "builder-reprocess-list");
+      for (const [label, value] of Object.entries(data.fields)) {
+        const previous = data.current_fields[label];
+        const display = previous !== undefined && previous !== value
+          ? `${value}\nPreviously: ${previous}` : value;
+        list.append(node("dt", "", label), node("dd", "", display));
+      }
+      for (const [label, value] of Object.entries(data.current_fields)) {
+        if (!(label in data.fields)) list.append(node("dt", "", label), node("dd", "", `Not detected now\nPreviously: ${value}`));
+      }
+      fields.append(list);
+      message("#builder-reprocess-error", "");
+      message("#builder-status", "");
+      reprocessDialog.showModal();
+    } catch (error) {
+      message("#builder-status", "");
+      message("#builder-error", error.message);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+  $("#builder-reprocess-cancel").addEventListener("click", () => reprocessDialog.close());
+  $("#builder-reprocess-save").addEventListener("click", async () => {
+    if (!reprocessPreview || busy) return;
+    const preview = reprocessPreview;
+    const makeReport = $("#builder-reprocess-generate").checked;
+    const expectedReportId = currentReports.get(preview.reporting_date) ?? null;
+    busy = true;
+    $("#builder-reprocess-save").disabled = true;
+    $("#builder-reprocess-cancel").disabled = true;
+    message("#builder-reprocess-error", "");
+    let saved = false;
+    try {
+      const result = await api(`/api/reports/documents/${preview.document_id}/reprocess`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: preview.token, confirmed: true }),
+      });
+      saved = true;
+      if (makeReport) {
+        const generated = await api(`${base}/generate`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reporting_date: preview.reporting_date, expected_report_id: expectedReportId }),
+        });
+        message("#builder-status", `Reprocessed OCR saved. Report version ${generated.report.version} created.${result.review_preserved ? " Reviewed observations were preserved." : ""}`);
+      } else {
+        message("#builder-status", `Reprocessed OCR saved. Generate a report to use it.${result.review_preserved ? " Reviewed observations were preserved." : ""}`);
+      }
+      reprocessDialog.close();
+      reprocessPreview = null;
+    } catch (error) {
+      if (saved) {
+        reprocessDialog.close();
+        reprocessPreview = null;
+        message("#builder-error", `OCR was saved, but the report was not generated: ${error.message}`);
+      } else {
+        message("#builder-reprocess-error", error.message);
+      }
+    } finally {
+      openDates.add(preview.reporting_date);
+      await refresh();
+      busy = false;
+      $("#builder-reprocess-save").disabled = false;
+      $("#builder-reprocess-cancel").disabled = false;
+      updateControls();
+    }
+  });
   async function loadFailureDetails(section, day) {
     try {
       const data = await api(`${base}/intake?date=${encodeURIComponent(day)}`);
@@ -267,6 +360,8 @@
       ]);
       if (serial !== loadId) return;
       editable = project.editable;
+      currentReports = new Map(history.reports.filter((item) => item.is_current)
+        .map((item) => [item.reporting_date, item.id]));
       $("#builder-refresh").hidden = true;
       if (recoveryDate && !project.documents.some((item) => item.reporting_date === recoveryDate)) {
         retry.hidden = true;
@@ -355,7 +450,11 @@
   retry.addEventListener("click", () => { if (recoveryDate) retryDate(recoveryDate); });
   generate.addEventListener("click", () => {
     if (!date.value) { message("#builder-error", "Choose a reporting date first."); return; }
-    retryDate(date.value);
+    const day = date.value;
+    run(() => api(`${base}/generate`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reporting_date: day, expected_report_id: currentReports.get(day) ?? null }),
+    }), day);
   });
   $("#builder-refresh").addEventListener("click", () => { message("#builder-error", ""); refresh(); });
   const today = new Date();

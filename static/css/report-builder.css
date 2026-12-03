@@ -48,6 +48,14 @@
 .builder-date-group { border-top: 1px solid #eee; }
 .builder-date-summary { display: flex; align-items: center; gap: .5rem; padding: .7rem .1rem; list-style: none; cursor: pointer; font-size: .82rem; }
 .builder-date-summary::-webkit-details-marker { display: none; }
+#builder-reprocess-dialog { width: min(680px, calc(100% - 2rem)); max-height: 85vh; padding: 1.25rem; border: 1px solid #e5e5e5; border-radius: 12px; }
+#builder-reprocess-dialog::backdrop { background: rgba(0, 0, 0, .45); }
+#builder-reprocess-dialog h2 { font-size: 1.1rem; }
+#builder-reprocess-dialog pre, .builder-reprocess-list dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.builder-reprocess-list { display: grid; grid-template-columns: minmax(100px, 1fr) 2fr; gap: .4rem; }
+.builder-reprocess-list dt { font-weight: 600; }
+.builder-reprocess-list dd { margin: 0; }
+.builder-reprocess-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .builder-date-summary::before { content: "›"; color: #777; font-size: 1rem; transition: transform .15s; }
 .builder-date-group[open] > .builder-date-summary::before { transform: rotate(90deg); }
 .builder-date-summary strong { flex: 1; }

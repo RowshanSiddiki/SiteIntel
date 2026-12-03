@@ -9,6 +9,19 @@
       <input id="builder-date" type="date">
     </label>
   </div>
+  <dialog id="builder-reprocess-dialog" aria-labelledby="builder-reprocess-title">
+    <h2 id="builder-reprocess-title">Review reprocessed document</h2>
+    <p id="builder-reprocess-name"></p>
+    <p id="builder-reprocess-review-warning" hidden>Previously reviewed observations will be preserved and remain in reports; the new OCR is unverified.</p>
+    <div id="builder-reprocess-fields"></div>
+    <details><summary>Full extracted text</summary><pre id="builder-reprocess-text"></pre></details>
+    <label><input id="builder-reprocess-generate" type="checkbox"> Generate a new report version after saving</label>
+    <p id="builder-reprocess-error" class="form-error" role="alert" hidden></p>
+    <div class="builder-reprocess-actions">
+      <button id="builder-reprocess-cancel" class="button button-secondary" type="button">Cancel</button>
+      <button id="builder-reprocess-save" class="button button-primary" type="button">Confirm and save</button>
+    </div>
+  </dialog>
 
   <section class="panel builder-upload-panel">
     <form id="builder-upload-form" class="builder-upload-form">
@@ -28,9 +41,9 @@
     <button id="builder-retry" class="builder-recovery" type="button" hidden>Retry report processing</button>
     <div class="builder-workflow-actions">
       <button id="builder-generate" class="button button-primary" type="button" disabled>Generate Daily Report</button>
-      <a class="button builder-predictions-action" href="{{ url_for('dashboard.project_section', project_id=project.id, section='ml-predictions') }}">Run ML Predictions</a>
+      <a class="button builder-predictions-action" href="{{ url_for('dashboard.project_section', project_id=project.id, section='ml-predictions') }}">View ML Predictions</a>
     </div>
-    <p class="builder-operation-status">Uploads are processed automatically. Generate again to retry processing or use the existing report.</p>
+    <p class="builder-operation-status">Uploads are processed automatically. Generate a new version whenever needed.</p>
   </section>
 
   <section class="panel builder-reports-panel">
@@ -56,6 +69,6 @@
 <template id="builder-icon-error">{{ icon("x", 14) }}</template>
 {% endblock %}
 {% block page_scripts %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/report-builder.css', v='20261202-actions') }}">
-<script defer src="{{ url_for('static', filename='js/report_builder.js', v='20261202-actions') }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/report-builder.css', v='20261203-reprocess') }}">
+<script defer src="{{ url_for('static', filename='js/report_builder.js', v='20261203-reprocess') }}"></script>
 {% endblock %}

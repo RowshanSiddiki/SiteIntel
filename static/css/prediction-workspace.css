@@ -1,0 +1,31 @@
+.prediction-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.prediction-forms form { display: grid; gap: 1rem; }
+.prediction-card h3, .prediction-report h3 { margin: 0 0 1rem; }
+.prediction-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; }
+.prediction-fields label, .prediction-report label { display: block; font-size: .85rem; font-weight: 600; }
+.prediction-fields input, .prediction-fields select, .prediction-report select { display: block; width: 100%; margin-top: .35rem; }
+.prediction-fields small { display: block; min-height: 1em; margin-top: .25rem; color: var(--muted, #61728a); font-weight: 400; }
+.prediction-fields [aria-invalid="true"] { border-color: #b3261e; }
+.required-mark { color: #b3261e; }
+.field-unit { font-weight: 400; }
+.prediction-card .prediction-feedback { margin: .5rem 0 0; color: #a32119; }
+.prediction-card .result-value:empty, .prediction-feedback:empty { display: none; }
+.prediction-report { position: sticky; top: 1rem; min-width: 0; }
+.prediction-report iframe { display: block; width: 100%; height: min(75vh, 900px); min-height: 480px; margin: .75rem 0; border: 1px solid #d8e0e7; border-radius: 8px; background: #f3f5f7; }
+.prediction-report iframe[hidden] { display: none; }
+.extracted-ml-inputs { margin-top: 1.4rem; border-top: 1px solid #d8e0e7; padding-top: 1rem; }
+.extracted-ml-inputs h3 { margin-bottom: .6rem; }
+.extracted-ml-group h4 { margin: 1rem 0 .4rem; }
+.extracted-ml-group dl { margin: 0; }
+.extracted-ml-row { padding: .35rem 0; border-bottom: 1px solid #edf0f2; font-size: .85rem; }
+.extracted-ml-row dt { font-weight: 600; }
+.extracted-ml-row dd { margin: .15rem 0 0; overflow-wrap: anywhere; }
+.extracted-ml-row small { display: block; color: var(--muted, #61728a); }
+.extracted-ml-row .extracted-trust { font-weight: 600; }
+#run-ml-predictions { justify-self: start; }
+@media (max-width: 850px) {
+  .prediction-layout { grid-template-columns: 1fr; }
+  .prediction-report { position: static; }
+  .prediction-report iframe { height: 65vh; min-height: 350px; }
+}
+@media (max-width: 480px) { .prediction-fields { grid-template-columns: 1fr; } }

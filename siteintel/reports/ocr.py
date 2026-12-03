@@ -5,7 +5,7 @@ from typing import Any
 
 import pytesseract
 import pypdfium2 as pdfium
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageStat
 from pytesseract import Output
 
 
@@ -39,7 +39,14 @@ def extract_ocr(path: Path) -> tuple[str, list[dict[str, Any]]]:
     with Image.open(path) as source:
         image = ImageOps.grayscale(source)
         image = ImageOps.autocontrast(image)
-        if image.width < 1600:
+        if ImageStat.Stat(image).mean[0] < 96:
+            image = ImageOps.invert(image)
+            scale = min(3, max(1, 4000 // max(image.size)))
+            image = image.resize(
+                (image.width * scale, image.height * scale),
+                Image.Resampling.LANCZOS,
+            ).point(lambda pixel: 255 if pixel > 100 else 0)
+        elif image.width < 1600:
             scale = min(3, max(1, 1600 // max(image.width, 1)))
             if scale > 1:
                 image = image.resize(

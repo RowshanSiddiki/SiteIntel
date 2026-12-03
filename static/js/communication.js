@@ -145,21 +145,23 @@
     });
     drafts.forEach((draft) => {
       const item = row(draft.subject, [draft.recipient_email || "No recipient", draft.updated_at ? `Updated ${draft.updated_at.slice(0, 10)}` : ""]);
-      button(item.actions, "Preview", () => preview(draft));
+      button(item.actions, "Open", () => preview(draft));
       if (editable) {
         button(item.actions, "Edit", () => {
           if (draftDirty && !confirm("Discard the current unsaved draft changes?")) return;
           editingDraft = draft.id;
-          $("#composer-title").textContent = "Edit draft";
+          $("#composer-title").textContent = "Edit Draft";
           $("#draft-contact").value = "";
           $("#draft-recipient").value = draft.recipient_email;
           $("#draft-subject").value = draft.subject;
           $("#draft-body").value = draft.body;
-          $("#draft-instruction").value = "";
+          $("#assistant-input").value = "";
+          $("#improve-subject").value = "";
+          $("#improve-subject").closest("details").open = false;
           showSources(draft.sources || []);
           $("#update-reports").hidden = true;
           draftDirty = false;
-          $("#composer-panel").scrollIntoView({ behavior: "smooth" });
+          $("#draft-panel").scrollIntoView({ behavior: "smooth" });
         });
         button(item.actions, "Delete", () => {
           if (!confirm(`Delete draft "${draft.subject}"?`)) return;
@@ -188,10 +190,10 @@
   $("#communication-retry").addEventListener("click", () => action(refresh));
   function newDraft() {
     editingDraft = null;
-    $("#composer-title").textContent = "Compose a draft";
+    $("#composer-title").textContent = "Email Draft";
     $("#draft-form").reset();
-    $("#generate-form").reset();
-    $("#improve-form").reset();
+    $("#assistant-form").reset();
+    $("#improve-subject").closest("details").open = false;
     $("#draft-contact").value = "";
     $("#draft-recipient").value = "";
     $("#update-reports").hidden = true;
@@ -222,7 +224,7 @@
     $("#draft-new").addEventListener("click", () => {
       if (draftDirty && !confirm("Start a new draft and discard the current unsaved changes?")) return;
       newDraft();
-      $("#composer-panel").scrollIntoView({ behavior: "smooth" });
+      $("#draft-panel").scrollIntoView({ behavior: "smooth" });
     });
     $("#draft-contact").addEventListener("change", (event) => {
       const contact = contacts.find((item) => String(item.id) === event.target.value);
@@ -232,12 +234,17 @@
     $("#draft-recipient").addEventListener("input", () => { draftDirty = true; });
     $("#draft-form").addEventListener("input", () => { draftDirty = true; });
     $("#draft-form").addEventListener("change", () => { draftDirty = true; });
-    $("#generate-form").addEventListener("submit", (event) => {
+    $("#assistant-form").addEventListener("submit", (event) => {
       event.preventDefault();
       if (!event.currentTarget.reportValidity()) return;
+      if ($("#assistant-input").value.trim().length > 1000) {
+        message("#communication-error", "Email instructions must be at most 1000 characters.");
+        $("#assistant-input").focus();
+        return;
+      }
       if (($("#draft-subject").value || $("#draft-body").value) && !confirm("Replace the current subject and message with an AI draft?")) return;
       action(async () => {
-        const result = await api("/generate", "POST", { instruction: $("#draft-instruction").value,
+        const result = await api("/generate", "POST", { instruction: $("#assistant-input").value,
           contact_id: $("#draft-contact").value ? Number($("#draft-contact").value) : null });
         $("#draft-subject").value = result.subject;
         $("#draft-body").value = result.body;
@@ -249,8 +256,9 @@
     });
     $("#improve-use-draft").addEventListener("click", () => {
       $("#improve-subject").value = $("#draft-subject").value;
-      $("#improve-body").value = $("#draft-body").value;
-      $("#improve-body").focus();
+      $("#assistant-input").value = $("#draft-body").value;
+      $("#improve-subject").closest("details").open = Boolean($("#improve-subject").value);
+      $("#assistant-input").focus();
     });
     const replaceDraft = () => !($("#draft-subject").value || $("#draft-body").value) ||
       confirm("Replace the current subject and message with an AI draft?");
@@ -260,15 +268,14 @@
       if (!keepSources) showSources([]);
       draftDirty = true;
     };
-    $("#improve-form").addEventListener("submit", (event) => {
-      event.preventDefault();
-      if (!event.currentTarget.reportValidity() || !replaceDraft()) return;
+    $("#improve-email").addEventListener("click", () => {
+      if (!$("#assistant-input").reportValidity() || !replaceDraft()) return;
       const keepSources = $("#improve-subject").value === $("#draft-subject").value &&
-        $("#improve-body").value === $("#draft-body").value;
+        $("#assistant-input").value === $("#draft-body").value;
       action(async () => {
         const result = await api("/improve", "POST", {
-          subject: $("#improve-subject").value, body: $("#improve-body").value,
-          tone: $("#improve-tone").value,
+          subject: $("#improve-subject").value, body: $("#assistant-input").value,
+          tone: $('#assistant-form input[name="tone"]:checked').value,
         });
         applyDraft(result, keepSources);
         $("#update-reports").hidden = true;
@@ -282,11 +289,12 @@
           contact_id: $("#draft-contact").value ? Number($("#draft-contact").value) : null,
         });
         applyDraft(result);
-        const container = $("#update-reports");
+        const details = $("#update-reports");
+        const container = $("#update-report-list");
         container.replaceChildren();
-        container.hidden = !result.reports.length;
+        details.hidden = !result.reports.length;
+        details.open = false;
         if (result.reports.length) {
-          container.append(node("strong", "Reports supplied to AI — verify the update against them."));
           const list = node("ul");
           result.reports.forEach((report) => {
             const item = node("li"), link = node("a", report.date);
@@ -314,7 +322,7 @@
       action(async () => {
         const result = await api(editingDraft ? `/drafts/${editingDraft}` : "/drafts", editingDraft ? "PUT" : "POST", payload);
         if (result.draft) editingDraft = result.draft.id;
-        $("#composer-title").textContent = "Edit draft";
+        $("#composer-title").textContent = "Edit Draft";
         draftDirty = false;
         await refresh();
       }, "Draft saved. No email was sent.");

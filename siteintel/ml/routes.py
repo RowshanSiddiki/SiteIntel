@@ -1,6 +1,9 @@
 import logging
+import re
+from datetime import date
 from functools import wraps
 from typing import Any, Callable, TypeVar
+from uuid import uuid4
 
 from flask import Blueprint, current_app, jsonify, request, url_for
 from flask_login import current_user
@@ -8,11 +11,12 @@ from sqlalchemy.exc import IntegrityError
 
 from siteintel.extensions import db
 from siteintel.ml.document_predictions import (
-    MODELS, complete_prediction, create_prediction, ocr_inputs, serialize, set_current,
-    validated_report_text,
+    FIELDS, MODELS, _parse_observation, _parse_value, complete_prediction, create_prediction,
+    collect_report_inputs, latest_report_predictions, latest_workspace_prediction,
+    safe_report_prediction, serialize, set_current,
 )
-from siteintel.ml.models import DocumentPrediction, PredictionHead
-from siteintel.ml.model_registry import ModelArtifactError
+from siteintel.ml.models import DocumentPrediction, PredictionHead, ProjectModelObservation
+from siteintel.ml.model_registry import MODEL_SPECS, ModelArtifactError
 from siteintel.ml.predictors import (
     PredictionInputError,
     predict_cement_demand,
@@ -190,38 +194,128 @@ def _current_per_model(records):
 
 
 def _latest_eligible_report(project_id):
-    report = db.session.scalar(
+    reports = db.session.scalars(
         db.select(DailyConstructionReport).where(
             DailyConstructionReport.project_id == project_id,
             DailyConstructionReport.is_current.is_(True),
-        ).order_by(DailyConstructionReport.reporting_date.desc(), DailyConstructionReport.id.desc())
-    )
-    if report is None:
-        return None
-    sources = db.session.scalars(db.select(Document).where(
-        Document.project_id == project_id, Document.category.is_(None),
-        Document.reporting_date == report.reporting_date,
-    )).all()
-    if not sources or {item.id for item in sources} != {item.id for item in report.source_documents} or any(
-        document.processing_status not in (None, "completed") for document in sources
-    ):
-        return None
-    return report
-
-
-def _safe_report_prediction(record, report):
-    expected, _ = ocr_inputs(record.model_key, validated_report_text(report.fields))
-    for feature, item in record.inputs.items():
-        if item.get("source") == "manual":
+        ).order_by(DailyConstructionReport.id.desc())
+    ).all()
+    for report in reports:
+        sources = db.session.scalars(db.select(Document).where(
+            Document.project_id == project_id, Document.category.is_(None),
+            Document.reporting_date == report.reporting_date,
+        )).all()
+        if not sources or {item.id for item in sources} != {item.id for item in report.source_documents} or any(
+            document.processing_status not in (None, "completed") for document in sources
+        ):
             continue
-        if item.get("source") != "ocr" or feature not in expected or item.get("value") != expected[feature]["value"]:
-            return False
-    return True
+        recorded_reviews = report.fields.get("source_review_ids") if isinstance(report.fields, dict) else None
+        reviews = db.session.scalars(db.select(ReportReview).where(
+            ReportReview.document_id.in_([item.id for item in sources])
+        ).order_by(ReportReview.id)).all()
+        latest = {review.document_id: review.id for review in reviews}
+        if recorded_reviews is None:
+            if latest:
+                continue
+        else:
+            if recorded_reviews != {str(source.id): latest.get(source.id) for source in sources}:
+                continue
+        return report
+    return None
+
+
+@ml_bp.post("/projects/<int:project_id>/predictions/observations")
+@require_authenticated_api
+def save_model_observations(project_id):
+    user_id = int(current_user.get_id())
+    if get_accessible_project(user_id, project_id, "editor") is None:
+        return _error("project_not_found", "Project not found or not editable.", 404)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or payload.get("confirmed") is not True:
+        return _error("invalid_observation", "Confirm the source and applicability before saving.", 400)
+    kind = payload.get("kind")
+    permitted = {
+        "daily": set(FIELDS) - {"cement", "slag", "water"},
+        "specification": {"cement", "slag", "water"},
+        "consumption": {"cement_consumption"},
+    }
+    values = payload.get("values")
+    evidence = payload.get("evidence")
+    if not isinstance(kind, str) or kind not in permitted or not isinstance(values, dict) or not values or set(values) - permitted[kind]:
+        return _error("invalid_observation", "Provide valid observations for the selected type.", 400)
+    if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 500:
+        return _error("invalid_observation", "Describe the source in 500 characters or fewer.", 400)
+    try:
+        source_date = date.fromisoformat(payload.get("source_date", ""))
+    except (TypeError, ValueError):
+        return _error("invalid_observation", "Provide a valid source date.", 400)
+    if source_date.isoformat() != payload.get("source_date"):
+        return _error("invalid_observation", "Provide a valid source date.", 400)
+    if isinstance(payload.get("report_id"), bool) or not isinstance(payload.get("report_id"), int):
+        return _error("invalid_observation", "Provide a valid report identifier.", 400)
+    db.session.execute(db.select(Project.id).where(Project.id == project_id).with_for_update()).scalar_one()
+    report = _latest_eligible_report(project_id)
+    if report is None or payload.get("report_id") != report.id:
+        db.session.rollback()
+        return _error("report_changed", "The current report changed. Refresh and try again.", 409)
+    if ((kind == "daily" and source_date != report.reporting_date)
+            or (kind == "specification" and source_date > report.reporting_date)
+            or (kind == "consumption" and source_date >= report.reporting_date)):
+        db.session.rollback()
+        return _error("invalid_source_date", "Daily inputs must match the report date; specifications cannot be from the future and consumption must precede the report.", 400)
+    parsed = {}
+    try:
+        for feature, raw in values.items():
+            if not isinstance(raw, str) or not raw.strip() or len(raw) > 160:
+                raise PredictionInputError("Each value must include a valid measurement or choice.")
+            actual_feature = "site_rolling_mean_30" if kind == "consumption" else feature
+            batch = re.fullmatch(
+                r"\s*(\d+(?:\.\d+)?)\s*kg\s*/\s*(\d+(?:\.\d+)?)\s*m(?:3|³|\^3)\s*",
+                raw, re.I,
+            ) if kind == "specification" else None
+            liquid_batch = re.fullmatch(
+                r"\s*(\d+(?:\.\d+)?)\s*(?:l|lit(?:er|re)s?)\s+at\s+"
+                r"(\d+(?:\.\d+)?)\s*kg/l\s*/\s*(\d+(?:\.\d+)?)\s*m(?:3|³|\^3)\s*",
+                raw, re.I,
+            ) if kind == "specification" and feature == "water" else None
+            if liquid_batch:
+                density, volume = float(liquid_batch.group(2)), float(liquid_batch.group(3))
+                if density <= 0 or volume <= 0:
+                    raise PredictionInputError("Water density and batch volume must be greater than zero.")
+                value = _parse_observation(feature, {
+                    "label": feature,
+                    "value": f"{float(liquid_batch.group(1)) * density / volume} kg/m3",
+                })
+            elif batch:
+                volume = float(batch.group(2))
+                if volume <= 0:
+                    raise PredictionInputError("Batch volume must be greater than zero.")
+                value = _parse_observation(feature, {
+                    "label": feature, "value": f"{float(batch.group(1)) / volume} kg/m3",
+                })
+            else:
+                if not FIELDS[actual_feature][3] and not re.search(r"[A-Za-z°³]", raw):
+                    raise PredictionInputError(f"{FIELDS[actual_feature][0]} requires an explicit unit.")
+                value = _parse_observation(actual_feature, {"label": actual_feature, "value": raw})
+            parsed[feature] = (value, raw.strip())
+    except (PredictionInputError, ValueError, OverflowError) as error:
+        db.session.rollback()
+        return _error("invalid_observation", str(error), 400)
+    for feature, (value, raw) in parsed.items():
+        db.session.add(ProjectModelObservation(
+            project_id=project_id, reviewed_by_id=user_id, kind=kind, feature=feature,
+            value=value, source_date=source_date,
+            applies_on=source_date if kind == "consumption" else report.reporting_date,
+            evidence=evidence.strip(), original_value=raw,
+        ))
+    db.session.commit()
+    return jsonify({"success": True, "report_id": report.id, "saved": len(parsed)}), 201
 
 
 @ml_bp.get("/projects/<int:project_id>/predictions")
+@ml_bp.get("/projects/<int:project_id>/reports/<int:report_id>/predictions")
 @require_authenticated_api
-def project_predictions(project_id):
+def project_predictions(project_id, report_id=None):
     user_id = int(current_user.get_id())
     if get_accessible_project(user_id, project_id) is None:
         return _error("project_not_found", "Project not found.", 404)
@@ -236,14 +330,22 @@ def project_predictions(project_id):
             Document.project_id == project_id
         ).order_by(DocumentPrediction.id.desc())
     ).all()
-    report = _latest_eligible_report(project_id)
+    report = (_latest_eligible_report(project_id) if report_id is None else db.session.scalar(
+        db.select(DailyConstructionReport).where(
+            DailyConstructionReport.project_id == project_id, DailyConstructionReport.id == report_id,
+        )
+    ))
+    if report_id is not None and report is None:
+        return _error("report_not_found", "Report not found.", 404)
+    if report_id is not None:
+        history = [item for item in history if item.document_id == report.document_id]
     if report is not None:
         generated = db.session.scalars(
             db.select(DocumentPrediction).join(PredictionHead, PredictionHead.prediction_id == DocumentPrediction.id)
             .where(DocumentPrediction.document_id == report.document_id)
             .order_by(DocumentPrediction.id.desc())
         ).all()
-        generated = [item for item in generated if _safe_report_prediction(item, report)]
+        generated = [item for item in generated if safe_report_prediction(item, report)]
         current = _current_per_model(generated)
     else:
         has_report = db.session.scalar(db.select(db.exists().where(
@@ -252,46 +354,152 @@ def project_predictions(project_id):
         )))
         current = [] if has_report else _current_per_model(records)
     current_data = [serialize(record) for record in current]
+    input_status = []
     if report:
+        for model_key, (model_name, unit, _) in MODELS.items():
+            available, missing = collect_report_inputs(report, model_key)
+            for value in available.values():
+                ids = value.get("document_ids", [])
+                if ids:
+                    value["source_names"] = db.session.scalars(db.select(Document.file_name).where(
+                        Document.project_id == project_id, Document.id.in_(ids)
+                    ).order_by(Document.id)).all()
+            input_status.append({
+                "model_key": model_key, "model_name": model_name, "unit": unit,
+                "inputs": {name: {**value, "label": FIELDS[name][0], "unit": FIELDS[name][1]}
+                           for name, value in available.items()},
+                "missing": [{"name": name, "label": FIELDS[name][0], "unit": FIELDS[name][1],
+                             "reason": reason} for name, reason in missing.items()],
+                "status": "missing_information" if missing else "ready",
+                "result": None, "document_name": report.generated_document.file_name,
+                "reporting_date": report.reporting_date.isoformat(), "report_id": report.id,
+                "report_version": report.version,
+                "checked_sources": [{"id": source.id, "name": source.file_name}
+                                    for source in report.source_documents],
+            })
         for item in current_data:
             item["reporting_date"] = report.reporting_date.isoformat()
+            item["report_id"] = report.id
+            item["report_version"] = report.version
+            item["checked_sources"] = [{"id": source.id, "name": source.file_name}
+                                       for source in report.source_documents]
+            expected, _ = collect_report_inputs(report, item["model_key"])
+            for feature, input_item in item["inputs"].items():
+                if "trust" not in input_item:
+                    input_item["trust"] = expected[feature]["trust"]
+                ids = expected[feature].get("document_ids", [])
+                input_item["source_names"] = db.session.scalars(db.select(Document.file_name).where(
+                    Document.project_id == project_id, Document.id.in_(ids)
+                ).order_by(Document.id)).all() if ids else []
             item["source_trust"] = (
-                "unverified" if any(
-                    entry.get("trust") == "unverified"
-                    for section in report.fields.get("sections", [])
-                    for entry in section.get("items", [])
-                ) else "verified"
+                "unverified" if any(entry.get("trust") != "verified"
+                                    for entry in item["inputs"].values()) else "verified"
             )
+    overview = None
+    if report_id is None:
+        latest_report, selected_predictions = latest_report_predictions(project_id)
+        if latest_report:
+            overview = []
+            for record in selected_predictions:
+                item = serialize(record)
+                item.update(report_id=latest_report.id, report_version=latest_report.version,
+                            reporting_date=latest_report.reporting_date.isoformat())
+                overview.append(item)
     return jsonify({
         "predictions": [serialize(record) for record in records],
         "current": current_data,
+        "overview_current": overview,
         "history": [serialize(record) for record in history],
         "editable": get_accessible_project(user_id, project_id, "editor") is not None,
+        "input_status": input_status,
     })
 
 
-@ml_bp.post("/projects/<int:project_id>/predictions/generate")
+@ml_bp.route("/projects/<int:project_id>/reports/<int:report_id>/prediction-workspace/<model_key>",
+             methods=["GET", "POST"])
 @require_authenticated_api
-def generate_project_predictions(project_id):
+def report_prediction_workspace(project_id, report_id, model_key):
+    user_id = int(current_user.get_id())
+    permission = "editor" if request.method == "POST" else "viewer"
+    if get_accessible_project(user_id, project_id, permission) is None:
+        return _error("project_not_found", "Project not found or not editable.", 404)
+    report = db.session.scalar(db.select(DailyConstructionReport).where(
+        DailyConstructionReport.project_id == project_id, DailyConstructionReport.id == report_id,
+    ))
+    if report is None:
+        return _error("report_not_found", "Report not found.", 404)
+    if model_key not in MODELS:
+        return _error("invalid_model", "Unknown prediction model.", 404)
+
+    available, _ = collect_report_inputs(report, model_key)
+    verified = {name: item for name, item in available.items() if item.get("trust") == "verified"}
+    features = MODEL_SPECS[model_key]["expected_features"]
+    if request.method == "GET":
+        latest = latest_workspace_prediction(report, model_key)
+        head = db.session.get(PredictionHead, (report.document_id, model_key))
+        automatic = head.prediction if head and safe_report_prediction(head.prediction, report) else None
+        return jsonify({
+            "inputs": {name: {**item, "label": FIELDS[name][0], "unit": FIELDS[name][1]}
+                       for name, item in verified.items()},
+            "prediction": serialize(latest) if latest else None,
+            "automatic_prediction": serialize(automatic) if automatic and automatic.status == "complete" else None,
+            "editable": get_accessible_project(user_id, project_id, "editor") is not None,
+        })
+
+    payload, error = _request_values()
+    if error is not None:
+        return error
+    if set(payload) - set(features):
+        return _error("invalid_input", "Unexpected prediction input.", 400)
+    missing = [FIELDS[feature][0] for feature in features if feature not in payload or payload[feature] is None or payload[feature] == ""]
+    if missing:
+        return _error("missing_input", f"Missing required information: {', '.join(missing)}.", 400)
+    try:
+        parsed = {feature: _parse_value(feature, payload[feature]) for feature in features}
+    except PredictionInputError as exc:
+        return _error("invalid_input", str(exc), 400)
+    inputs = {}
+    run_id = uuid4().hex
+    for feature in features:
+        existing = verified.get(feature)
+        item = dict(existing) if existing and existing["value"] == parsed[feature] else {
+            "value": parsed[feature], "source": "manual", "trust": "user_entered",
+        }
+        inputs[feature] = {**item, "workflow": "report_workspace", "workspace_run_id": run_id}
+    try:
+        record = create_prediction(report.generated_document, user_id, model_key, inputs, {})
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        logger.exception("Concurrent report workspace prediction")
+        return _error("prediction_conflict", "Predictions changed. Try again.", 409)
+    if record.status != "complete":
+        return _error("model_unavailable", "The model could not produce a prediction. Try again later.", 503)
+    return jsonify({"prediction": serialize(record)})
+
+
+@ml_bp.post("/projects/<int:project_id>/predictions/generate")
+@ml_bp.post("/projects/<int:project_id>/reports/<int:report_id>/predictions/generate")
+@require_authenticated_api
+def generate_project_predictions(project_id, report_id=None):
     user_id = int(current_user.get_id())
     if get_accessible_project(user_id, project_id, "editor") is None:
         return _error("project_not_found", "Project not found or not editable.", 404)
     try:
         db.session.execute(db.select(Project.id).where(Project.id == project_id).with_for_update()).scalar_one()
-        report = _latest_eligible_report(project_id)
+        report = (_latest_eligible_report(project_id) if report_id is None else db.session.scalar(
+            db.select(DailyConstructionReport).where(
+                DailyConstructionReport.project_id == project_id, DailyConstructionReport.id == report_id,
+            )
+        ))
         if report is None:
             db.session.rollback()
-            return _error("no_eligible_report", "No current report with successfully processed source documents is available.", 409)
-        text = validated_report_text(report.fields)
+            if report_id is not None:
+                return _error("report_not_found", "Report not found.", 404)
+            return _error("no_eligible_report", "No current report matches its processed documents and latest reviews. Retry processing or generate a new report.", 409)
         db.session.execute(db.select(Document.id).where(Document.id == report.document_id).with_for_update()).scalar_one()
         for model_key in MODELS:
-            inputs, missing = ocr_inputs(model_key, text)
-            head = db.session.get(PredictionHead, (report.document_id, model_key))
-            if head:
-                for feature, item in head.prediction.inputs.items():
-                    if item.get("source") == "manual" and feature in missing:
-                        inputs[feature] = item
-                        missing.pop(feature)
+            inputs, missing = collect_report_inputs(report, model_key)
             record = create_prediction(report.generated_document, user_id, model_key, inputs, missing)
             set_current(record)
         db.session.commit()
@@ -309,7 +517,7 @@ def _generated_prediction_is_eligible(record):
     if generated is None:
         return True
     report = _latest_eligible_report(record.document.project_id)
-    return report is not None and report.id == generated.id and _safe_report_prediction(record, report)
+    return report is not None and report.id == generated.id and safe_report_prediction(record, report)
 
 
 @ml_bp.patch("/projects/<int:project_id>")

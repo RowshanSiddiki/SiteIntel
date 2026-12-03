@@ -72,6 +72,24 @@ class CommunicationTests(DocumentTestCase):
         self.client.post("/auth/logout")
         self.assertEqual(self.client.get(self.base).status_code, 401)
 
+    def test_workspace_exposes_accessible_tones_and_preserves_controls(self):
+        page = self.client.get(f"/dashboard/projects/{self.pid}/communication/")
+        self.assertEqual(page.status_code, 200)
+        html = page.get_data(as_text=True)
+        self.assertIn("Create and manage project emails.", html)
+        self.assertIn("<h2 id=\"assistant-title\">AI Email Assistant</h2>", html)
+        self.assertNotIn(">Create Email</h2>", html)
+        self.assertIn("<summary>Project update sources</summary>", html)
+        self.assertIn("<summary>About AI and privacy</summary>", html)
+        self.assertIn('<legend>Tone</legend>', html)
+        for tone in ("Professional", "Polite", "Friendly", "Urgent"):
+            self.assertIn(f'name="tone" value="{tone}"', html)
+        self.assertIn('name="tone" value="Professional" checked', html)
+        for control in ("draft-contact", "draft-recipient", "assistant-form", "assistant-input", "improve-email",
+                        "project-update", "draft-form", "draft-preview", "draft-copy",
+                        "contact-form", "draft-list", "communication-preview", "preview-copy"):
+            self.assertIn(f'id="{control}"', html)
+
     def test_validation_and_csrf(self):
         for payload in [
             {**self.contact, "email": "bad"}, {**self.contact, "name": ""},

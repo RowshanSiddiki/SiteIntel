@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 import pytesseract
-from flask import jsonify, request, send_file
+from flask import current_app, jsonify, request, send_file
 from flask_login import current_user
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from PIL import Image
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
@@ -19,7 +20,9 @@ from siteintel.auth.models import User
 from siteintel.documents import storage as knowledge_storage
 from siteintel.documents.processing import process_document
 from siteintel.extensions import db
-from siteintel.ml.document_predictions import generate_for_document, generate_for_review
+from siteintel.ml.document_predictions import (
+    _feature, _report_items, _source_dates, generate_for_document, generate_for_review,
+)
 from siteintel.ml.models import DocumentPrediction
 from siteintel.projects import Document, get_accessible_project
 from siteintel.reports import reports_bp
@@ -418,6 +421,20 @@ def confirm_project_report(document_id):
             db.session.rollback()
             logger.exception("Could not update report predictions")
             return _error("storage_error", "Report predictions could not be saved.", 500)
+    current_report = db.session.scalar(db.select(DailyConstructionReport).where(
+        DailyConstructionReport.project_id == document.project_id,
+        DailyConstructionReport.reporting_date == document.reporting_date,
+        DailyConstructionReport.is_current.is_(True),
+        DailyConstructionReport.source_documents.any(Document.id == document.id),
+    )) if document.reporting_date else None
+    if current_report:
+        try:
+            automation.generate(document.project_id, document.reporting_date, int(current_user.get_id()))
+        except (ValueError, OSError, SQLAlchemyError, knowledge_storage.InvalidDocument):
+            db.session.rollback()
+            logger.exception("Could not update the generated report after confirmation")
+            return _error("report_generation_failed",
+                          "Information was confirmed, but the report could not be updated. Retry report processing.", 500)
     return jsonify({"success": True, "document_id": document.id, "review_id": review.id})
 
 
@@ -550,9 +567,12 @@ def automatic_upload(project_id):
         return _error("storage_error", "Documents could not be saved or processed.", 500)
 
 
-def _automatic_finish(project_id, reporting_date):
+def _automatic_finish(project_id, reporting_date, **options):
     try:
-        report, created, prediction_status = automation.generate(project_id, reporting_date, int(current_user.get_id()))
+        report, created, prediction_status = automation.generate(
+            project_id, reporting_date, int(current_user.get_id()), **options)
+    except automation.ReportChangedError as error:
+        return _error("report_changed", str(error), 409)
     except ValueError as error:
         return _error("processing_incomplete", str(error), 409)
     except (OSError, SQLAlchemyError, knowledge_storage.InvalidDocument):
@@ -598,6 +618,95 @@ def retry_source_document(document_id):
     return jsonify({"document_id": document_id, "processing_status": status})
 
 
+def _reprocessing_serializer():
+    return URLSafeTimedSerializer(current_app.secret_key, salt="report-reprocessing-preview-v1")
+
+
+@reports_bp.post("/documents/<int:document_id>/reprocess/preview")
+@require_authenticated_api
+def preview_reprocessing(document_id):
+    document = _project_document(document_id, "editor")
+    if document is None or document.category is not None or not document.reporting_date:
+        return _error("report_not_found", "Report not found or not editable.", 404)
+    if document.processing_status not in (None, "completed"):
+        return _error("processing_in_progress", "Only completed documents can be reprocessed.", 409)
+    try:
+        owner, _, name = document.storage_key.partition("/")
+        record = load_report_record(owner, name.removesuffix(".json"))
+        if record is None:
+            raise OSError("Saved extraction data is missing.")
+        candidate, original_hash = automation.extract_source(document, record, _extract_uploaded_document)
+        review_id = db.session.scalar(db.select(ReportReview.id).where(
+            ReportReview.document_id == document.id
+        ).order_by(ReportReview.id.desc()).limit(1))
+        token = _reprocessing_serializer().dumps({
+            "user_id": int(current_user.get_id()), "document_id": document.id,
+            "record_hash": automation.source_record_hash(record), "original_hash": original_hash,
+            "review_id": review_id, "record": candidate,
+        })
+        if len(token) > 4_000_000:
+            return _error("preview_too_large", "The extracted text is too large to preview.", 413)
+        return jsonify({"document_id": document.id, "file_name": document.file_name,
+                        "reporting_date": document.reporting_date.isoformat(),
+                        "current_fields": record.get("fields", {}), "fields": candidate["fields"],
+                        "extracted_text": candidate["extracted_text"], "reviewed": review_id is not None,
+                        "token": token})
+    except (OSError, ValueError, HandwritingOcrError, PDFProcessingError, pytesseract.TesseractError):
+        logger.exception("Could not preview reprocessing for document %s", document_id)
+        return _error("reprocessing_failed", "The original could not be reprocessed. No changes were saved.", 422)
+
+
+@reports_bp.post("/documents/<int:document_id>/reprocess")
+@require_authenticated_api
+def save_reprocessing(document_id):
+    document = _project_document(document_id, "editor")
+    if document is None or document.category is not None or not document.reporting_date:
+        return _error("report_not_found", "Report not found or not editable.", 404)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or payload.get("confirmed") is not True or not isinstance(payload.get("token"), str):
+        return _error("confirmation_required", "Preview and confirm the extracted information first.", 400)
+    try:
+        preview = _reprocessing_serializer().loads(payload["token"], max_age=1800)
+    except (BadSignature, SignatureExpired):
+        return _error("invalid_preview", "The preview expired or is invalid. Preview the document again.", 409)
+    if preview.get("user_id") != int(current_user.get_id()) or preview.get("document_id") != document_id:
+        return _error("invalid_preview", "The preview does not match this document.", 409)
+    try:
+        automation._lock_project(document.project_id)
+        document = db.session.execute(db.select(Document).where(
+            Document.id == document_id
+        ).with_for_update().execution_options(populate_existing=True)).scalar_one()
+        owner, _, name = document.storage_key.partition("/")
+        record = load_report_record(owner, name.removesuffix(".json"))
+        latest_review = db.session.scalar(db.select(ReportReview.id).where(
+            ReportReview.document_id == document.id
+        ).order_by(ReportReview.id.desc()).limit(1))
+        path = report_file_path(str(document.uploaded_by_id), record["report_id"], record["image_filename"]) if record else None
+        if not path:
+            raise OSError("Saved original document or extraction data is missing.")
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(65536), b""):
+                digest.update(chunk)
+        if (document.processing_status not in (None, "completed")
+                or automation.source_record_hash(record) != preview["record_hash"]
+                or latest_review != preview["review_id"] or digest.hexdigest() != preview["original_hash"]):
+            db.session.rollback()
+            return _error("preview_changed", "The document or review changed. Preview it again.", 409)
+        candidate = preview["record"]
+        unchanged = automation.source_record_hash(candidate) == automation.source_record_hash(record)
+        if not unchanged:
+            save_report_record(owner, record["report_id"], candidate)
+        db.session.commit()
+        return jsonify({"success": True, "document_id": document.id, "changed": not unchanged,
+                        "review_preserved": latest_review is not None,
+                        "reporting_date": document.reporting_date.isoformat()})
+    except (OSError, SQLAlchemyError, ValueError):
+        db.session.rollback()
+        logger.exception("Could not save reprocessing for document %s", document_id)
+        return _error("storage_error", "Reprocessing could not be saved.", 500)
+
+
 @reports_bp.get("/projects/<int:project_id>/builder/reports")
 @require_authenticated_api
 def report_builder_history(project_id: int):
@@ -624,7 +733,13 @@ def generate_daily_report(project_id: int):
     if reporting_date is None:
         return _error("invalid_reporting_date", "Choose a valid reporting date.", 400)
 
-    return _automatic_finish(project_id, reporting_date)
+    expected = payload.get("expected_report_id")
+    if "expected_report_id" in payload and expected is not None and (
+        isinstance(expected, bool) or not isinstance(expected, int) or expected <= 0
+    ):
+        return _error("invalid_report_id", "Refresh before generating the report.", 400)
+    return _automatic_finish(project_id, reporting_date, force_new=True,
+                             expected_report_id=expected, check_expected="expected_report_id" in payload)
 
 
 def _daily_report_or_404(project_id: int, report_id: int):
@@ -655,6 +770,34 @@ def get_daily_report(project_id: int, report_id: int):
     })
 
 
+@reports_bp.get("/projects/<int:project_id>/builder/reports/<int:report_id>/extracted-ml-inputs")
+@require_authenticated_api
+def extracted_daily_report_ml_inputs(project_id: int, report_id: int):
+    report = _daily_report_or_404(project_id, report_id)
+    if report is None:
+        return _error("report_not_found", "Report not found.", 404)
+    source_dates = _source_dates(report)
+    observations = {}
+    for item in _report_items(report):
+        label, value = item.get("label"), item.get("value")
+        feature = _feature(label) if isinstance(label, str) else None
+        if not feature or not isinstance(value, str) or not value.strip():
+            continue
+        sources = [{"id": item.get("source_document_id"), "name": item.get("source_name")}]
+        sources.extend({"id": source.get("document_id"), "name": source.get("file_name")}
+                       for source in item.get("additional_sources", []) if isinstance(source, dict))
+        observations.setdefault(feature, []).append({
+            "label": label, "value": value,
+            "trust": "verified" if item.get("trust") == "verified" else "unverified",
+            "sources": [
+                {"name": source["name"], "dates": sorted(day.isoformat() for day in source_dates.get(source["id"], set()))}
+                for source in sources if isinstance(source.get("name"), str)
+            ],
+        })
+    return jsonify({"report_id": report.id, "reporting_date": report.reporting_date.isoformat(),
+                    "version": report.version, "observations": observations})
+
+
 @reports_bp.get("/projects/<int:project_id>/builder/reports/<int:report_id>/file")
 @require_authenticated_api
 def download_daily_report(project_id: int, report_id: int):
@@ -668,7 +811,7 @@ def download_daily_report(project_id: int, report_id: int):
     response = send_file(
         path,
         mimetype="application/pdf",
-        as_attachment=True,
+        as_attachment=request.args.get("inline") != "1",
         download_name=report.generated_document.file_name,
         conditional=True,
     )

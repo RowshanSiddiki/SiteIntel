@@ -44,8 +44,16 @@ class ParserTests(unittest.TestCase):
         r = report(("Weather and site conditions", [("Temperature", "29°C", 1)]),
                    ("Other extracted information", [("Site notes", NOTES, 1), ("Overall progress", "Satisfactory.", 1),
                                                     ("Progress", "45%", 1)]))
-        self.assertEqual(analytics._weather(r), (29.0, 6.0))
+        self.assertEqual(analytics._weather(r), (29.0, None))
         self.assertEqual(analytics._progress(r), (3, 45.0))
+
+    def test_weather_requires_an_explicit_rainfall_total(self):
+        r = report(("Weather", [("Rainfall after 3 PM", "6 mm", 1),
+                                ("Rainfall (mm)", "12 mm", 1)]))
+        self.assertEqual(analytics._weather(r), (None, 12.0))
+        self.assertEqual(analytics._weather(
+            report(("Weather", [("Rainfall", "Approximately 6 mm", 1)]))
+        ), (None, None))
 
     def test_missing_data_stays_missing(self):
         r = report(("Other extracted information", [("Note", "Nothing useful", 1)]))
@@ -118,9 +126,57 @@ class ChartApiTests(DocumentTestCase):
         self.assertEqual(data["charts"]["equipment"]["series"][0]["values"], [1])
         self.assertEqual(data["kpis"]["reports"], 2)
         self.assertEqual(data["kpis"]["workforce"], 14)
+        self.assertEqual(data["kpis"]["workforce_date"], "2026-11-19")
+        self.assertIn("Verified workers · 2026-11-19", self.client.get(
+            f"/dashboard/projects/{self.pid}/expenses/").get_data(as_text=True))
         self.assertEqual(self.api("?start=2026-11-19").json["kpis"]["reports"], 1)
         self.assertEqual(self.api("?start=bad").status_code, 400)
         self.assertEqual(self.api("?start=2026-12-01&end=2026-11-01").status_code, 400)
+
+    def test_material_chart_includes_all_units_without_combining_them(self):
+        self.add(date(2026, 11, 19), [("Materials and quantities", [
+            ("Cement", "100 kg"), ("Concrete prepared", "2.5 m3"), ("Sand", "20 bags"),
+        ])])
+        chart = self.api().json["charts"]["material"]
+        groups = {group["unit"]: group for group in chart["groups"]}
+        self.assertEqual(set(groups), {"kg", "m3", "bag"})
+        self.assertEqual(groups["kg"]["series"][0]["values"], [100])
+        self.assertEqual(groups["m3"]["series"][0]["values"], [2.5])
+        self.assertEqual(groups["bag"]["series"][0]["values"], [20])
+
+    def test_older_report_expenses_are_visible_but_not_verified_totals(self):
+        with self.app.app_context():
+            source = Document(
+                project_id=self.pid, uploaded_by_id=self.ids["owner"], file_name="old.png",
+                storage_key="expense-source", content_type="image/png", byte_size=10,
+                sha256="e" * 64, processing_status="completed",
+            )
+            generated = Document(
+                project_id=self.pid, uploaded_by_id=self.ids["owner"], file_name="new.pdf",
+                storage_key="expense-generated", content_type="application/pdf", byte_size=10,
+                sha256="f" * 64, processing_status="completed",
+            )
+            db.session.add_all([source, generated])
+            db.session.flush()
+            report = DailyConstructionReport(
+                project_id=self.pid, reporting_date=date(2026, 11, 20), version=1,
+                created_by_id=self.ids["owner"], document_id=generated.id, report_text="Report",
+                fields={"sections": [{"name": "Other", "items": [
+                    {"label": "Date", "value": "19/11/2026", "source_document_id": source.id},
+                    {"label": "Material cost", "value": "BDT 230", "source_document_id": source.id},
+                ]}], "financial_observations": [{
+                    "source_document_id": source.id, "reporting_date": "2026-11-20",
+                    "trust": "verified", "kind": "direct_expense", "label": "Material cost",
+                    "amount": "230", "currency": "BDT",
+                }]},
+            )
+            report.source_documents = [source]
+            db.session.add(report)
+            db.session.commit()
+        data = self.api().json
+        self.assertEqual([(s["trust"], s["values"]) for s in data["charts"]["expense"]["series"]],
+                         [("report_only", [230])])
+        self.assertIsNone(data["kpis"]["expenses"])
 
     def test_trust_levels_are_separate_and_estimates_are_excluded(self):
         day = date(2026, 11, 20)
@@ -183,6 +239,145 @@ class ChartApiTests(DocumentTestCase):
         self.assertEqual(data["charts"]["labour"]["series"][0]["values"], [7])
         self.assertEqual(data["provenance"][0]["report_date"], day.isoformat())
         self.assertEqual(data["provenance"][0]["label"], "Mason")
+
+    def test_sources_with_old_dates_and_reuploads_appear_as_report_only(self):
+        with self.app.app_context():
+            for index in range(3):
+                source = Document(
+                    project_id=self.pid, uploaded_by_id=self.ids["owner"],
+                    file_name=f"source-{index}.png", storage_key=f"source-{index}",
+                    content_type="image/png", byte_size=10, sha256="a" * 64,
+                    processing_status="completed",
+                )
+                generated = Document(
+                    project_id=self.pid, uploaded_by_id=self.ids["owner"],
+                    file_name=f"report-{index}.pdf", storage_key=f"report-{index}",
+                    content_type="application/pdf", byte_size=10, sha256=str(index) * 64,
+                    processing_status="completed",
+                )
+                db.session.add_all([source, generated])
+                db.session.flush()
+                day = date(2026, 11, 19 + index)
+                items = [{"label": "Mason", "value": "6", "source_document_id": source.id}]
+                if index == 0:
+                    items.append({"label": "Date", "value": "19/11/2026",
+                                  "source_document_id": source.id})
+                current = DailyConstructionReport(
+                    project_id=self.pid, reporting_date=day, version=1, created_by_id=self.ids["owner"],
+                    document_id=generated.id, report_text="Report",
+                    fields={"sections": [{"name": "Workforce", "items": items}]},
+                )
+                current.source_documents = [source]
+                db.session.add(current)
+            db.session.commit()
+
+        data = self.api().json
+        self.assertEqual(data["kpis"]["reports"], 3)
+        self.assertEqual(data["charts"]["labour"]["dates"], ["2026-11-19", "2026-11-20", "2026-11-21"])
+        self.assertEqual([(s["trust"], s["values"]) for s in data["charts"]["labour"]["series"]],
+                         [("verified", [6, None, None]), ("report_only", [None, 6, 6])])
+        self.assertEqual(data["kpis"]["workforce_date"], "2026-11-19")
+        filtered = self.api("?start=2026-11-20").json
+        self.assertEqual(filtered["charts"]["labour"]["series"][0]["trust"], "report_only")
+        self.assertEqual(filtered["charts"]["labour"]["series"][0]["values"], [6, 6])
+        self.assertIsNone(filtered["kpis"]["workforce"])
+
+    def test_undated_reuploads_and_alternate_valid_sources(self):
+        with self.app.app_context():
+            sources = [
+                Document(project_id=self.pid, uploaded_by_id=self.ids["owner"],
+                         file_name=f"source-{i}.png", storage_key=f"undated-{i}",
+                         content_type="image/png", byte_size=10, sha256=("e" if i < 2 else "f") * 64,
+                         processing_status="completed")
+                for i in range(3)
+            ]
+            generated = [
+                Document(project_id=self.pid, uploaded_by_id=self.ids["owner"],
+                         file_name=f"generated-{i}.pdf", storage_key=f"generated-{i}",
+                         content_type="application/pdf", byte_size=10, sha256=str(i) * 64,
+                         processing_status="completed")
+                for i in range(2)
+            ]
+            db.session.add_all(sources + generated)
+            db.session.flush()
+            first = DailyConstructionReport(
+                project_id=self.pid, reporting_date=date(2026, 11, 19), version=1,
+                created_by_id=self.ids["owner"], document_id=generated[0].id, report_text="First",
+                fields={"sections": [{"name": "Equipment", "items": [
+                    {"label": "Water pump", "value": "Operational", "source_document_id": sources[0].id},
+                ]}]},
+            )
+            first.source_documents = [sources[0]]
+            second = DailyConstructionReport(
+                project_id=self.pid, reporting_date=date(2026, 11, 20), version=1,
+                created_by_id=self.ids["owner"], document_id=generated[1].id, report_text="Second",
+                fields={"sections": [{"name": "Equipment", "items": [
+                    {"label": "Water pump", "value": "Operational", "source_document_id": sources[1].id,
+                     "additional_sources": [{"document_id": sources[2].id}]},
+                    {"label": "Mason", "value": "6", "source_document_id": sources[1].id},
+                ]}]},
+            )
+            second.source_documents = sources[1:]
+            db.session.add_all([first, second])
+            db.session.commit()
+            valid_source_id = sources[2].id
+        data = self.api().json
+        self.assertEqual(data["charts"]["labour"]["series"][0]["trust"], "report_only")
+        self.assertEqual(data["charts"]["labour"]["series"][0]["values"], [6])
+        self.assertEqual(data["charts"]["equipment"]["series"][0]["values"], [1, 1])
+        self.assertIn(valid_source_id, [item["source_document_id"] for item in data["provenance"]])
+
+    def test_generated_reports_and_assumed_placeholders_are_report_only(self):
+        with self.app.app_context():
+            generated = Document(
+                project_id=self.pid, uploaded_by_id=self.ids["owner"], file_name="generated.pdf",
+                storage_key="generated", content_type="application/pdf", byte_size=10,
+                sha256="b" * 64, processing_status="completed",
+            )
+            duplicate = Document(
+                project_id=self.pid, uploaded_by_id=self.ids["owner"], file_name="copy.pdf",
+                storage_key="copy", content_type="application/pdf", byte_size=10,
+                sha256="b" * 64, processing_status="completed",
+            )
+            assumed = Document(
+                project_id=self.pid, uploaded_by_id=self.ids["owner"], file_name="draft.pdf",
+                storage_key="draft", content_type="application/pdf", byte_size=10,
+                sha256="c" * 64, processing_status="completed",
+            )
+            latest = Document(
+                project_id=self.pid, uploaded_by_id=self.ids["owner"], file_name="latest.pdf",
+                storage_key="latest", content_type="application/pdf", byte_size=10,
+                sha256="d" * 64, processing_status="completed",
+            )
+            db.session.add_all([generated, duplicate, assumed, latest])
+            db.session.flush()
+            db.session.add(DailyConstructionReport(
+                project_id=self.pid, reporting_date=date(2026, 11, 19), version=1,
+                created_by_id=self.ids["owner"], document_id=generated.id, report_text="Old",
+                fields={"sections": []}, is_current=False,
+            ))
+            report = DailyConstructionReport(
+                project_id=self.pid, reporting_date=date(2026, 12, 3), version=1,
+                created_by_id=self.ids["owner"], document_id=latest.id, report_text="Latest",
+                fields={"sections": [{"name": "Weather", "items": [
+                    {"label": "Mason", "value": "6", "source_document_id": duplicate.id},
+                    {"label": "Site notes", "value": "All other values are assumed placeholders.",
+                     "source_document_id": assumed.id},
+                    {"label": "Average temperature", "value": "22 C", "source_document_id": assumed.id},
+                ]}]},
+            )
+            report.source_documents = [duplicate, assumed]
+            db.session.add(report)
+            db.session.commit()
+        data = self.api().json
+        self.assertEqual(data["kpis"]["reports"], 1)
+        self.assertEqual([(s["trust"], s["values"]) for s in data["charts"]["labour"]["series"]],
+                         [("report_only", [6])])
+        self.assertEqual([(s["trust"], s["values"]) for s in data["charts"]["weather"]["series"]],
+                         [("report_only", [22.0])])
+        self.assertIsNone(data["kpis"]["workforce"])
+        self.assertIn("may be repeated, date-mismatched or assumed", self.client.get(
+            f"/dashboard/projects/{self.pid}/expenses/").get_data(as_text=True))
 
     def test_charts_are_isolated_by_project_and_permission(self):
         self.add(date(2026, 11, 19), [("Workforce", [("Mason", "6")])], pid=self.other_pid)

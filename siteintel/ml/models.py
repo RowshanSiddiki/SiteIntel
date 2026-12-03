@@ -1,4 +1,4 @@
-from sqlalchemy import DateTime, ForeignKey, Index, String, UniqueConstraint, func
+from sqlalchemy import Date, DateTime, ForeignKey, Index, String, UniqueConstraint, func
 
 from siteintel.extensions import db
 
@@ -37,3 +37,22 @@ class PredictionHead(db.Model):
     model_key = db.Column(String(32), primary_key=True)
     prediction_id = db.Column(db.Integer, ForeignKey("document_predictions.id", ondelete="RESTRICT"), nullable=False)
     prediction = db.relationship("DocumentPrediction")
+
+
+class ProjectModelObservation(db.Model):
+    __tablename__ = "project_model_observations"
+    __table_args__ = (
+        Index("ix_model_observations_project_date", "project_id", "applies_on"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False)
+    reviewed_by_id = db.Column(db.Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    kind = db.Column(String(20), nullable=False)
+    feature = db.Column(String(40), nullable=False)
+    value = db.Column(db.JSON, nullable=False)
+    source_date = db.Column(Date, nullable=False)
+    applies_on = db.Column(Date, nullable=False)
+    evidence = db.Column(String(500), nullable=False)
+    original_value = db.Column(String(160), nullable=False)
+    created_at = db.Column(DateTime(timezone=True), nullable=False, server_default=func.now())

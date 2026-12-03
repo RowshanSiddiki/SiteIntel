@@ -38,6 +38,7 @@
 .fa-legend button { background: none; border: 0; color: #444; font-size: .72rem; text-align: left; cursor: pointer; padding: 2px 0; }
 .fa-legend button[aria-pressed="false"] { opacity: .4; text-decoration: line-through; }
 .fa-legend-group.is-unverified button::before { background: #fff; border: 2px solid var(--dot); width: 8px; height: 8px; box-sizing: border-box; }
+.fa-legend-group.is-report_only button::before { background: repeating-linear-gradient(-45deg, var(--dot) 0 2px, #fff 2px 4px); border: 1px solid var(--dot); box-sizing: border-box; }
 .fa-caption { display: block; margin-top: 7px; color: #888; font-size: .7rem; text-align: center; }
 .fa-review { padding: 12px 16px; font-size: .85rem; }
 .fa-review summary { cursor: pointer; color: #666; }

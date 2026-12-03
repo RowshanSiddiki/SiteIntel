@@ -160,13 +160,22 @@ POST requests):
 ## ML predictions
 
 The authenticated dashboard links to **ML Predictions** at `/dashboard/ml/`.
-After a project report is reviewed and confirmed, it automatically produces
-separate prediction records for each compatible model. Only owners and editors can upload or complete project predictions;
-viewers can see the history. Results show input values and whether they came
-from OCR or were entered manually. A missing, conflicting, invalid, or
-unit-ambiguous field must be provided by an editor; no missing value is
-fabricated. Re-running a prediction is explicit. Standalone manual forms and
-the original endpoints remain available without project history.
+Choose a project to view the latest generated report alongside the prediction
+forms, or select an older version. The forms prefill only verified structured
+observations and allow editors to enter or correct values in the displayed
+units. Missing and invalid fields are identified without supplying defaults;
+each complete model runs independently. User-entered values are saved with the
+report-specific prediction, not as verified report observations. Previously
+automatic results based on unreviewed sources remain labelled. Only owners and
+editors can run predictions, while viewers can see results. The existing direct
+prediction API endpoints remain available.
+
+The report viewer also lists model-related observations saved in the selected
+report, with their original values, sources, dates, and review status. These
+are reused from the existing OCR and review pipeline, which can use AI-powered
+handwriting OCR when configured; viewing the list does not run a new AI analysis,
+change form values, or run predictions. Check the recorded units and dates
+before entering a value into a model form.
 
 Each project has its own workspace with overview, reports, predictions, and
 history. After uploading, select a report to review its
@@ -182,7 +191,8 @@ Automatic mapping recognizes the model feature names and aliases such as
 `Precipitation`, `Cement content`, and `Curing age` as labeled OCR fields,
 ignoring spaces, underscores, hyphens, and letter case. Values for `cement`,
 `slag`, and `water` must explicitly include `kg/m3` or `kg/m³`; `age` must
-include `day` or `days`. For example:
+include days or weeks. Supported conversions also include kg to tonnes, cm or
+inches to mm, and Fahrenheit to Celsius. For example:
 
 ```text
 cement: 350 kg/m3
@@ -191,10 +201,15 @@ rain_mm: 12 mm
 Material Availability: Medium
 ```
 
-The other numeric feature names imply their displayed units; an optional unit
-must match. Category values must match the saved encoder categories. Values
-with unsupported units or conflicting repeated labels require manual review.
-OCR can make mistakes, so review extracted inputs and model outputs before use.
+The other numeric feature names imply their displayed units. Category values
+must match the saved encoder categories. If no 30-day demand average is in the
+current report, it is derived only when each of the preceding 30 calendar days
+has an explicit, verified daily cement-consumption observation with a unit;
+missing days are not assumed to be zero. Estimates, unrelated projects, and
+unreviewed historical consumption are not used in that calculation. No external
+weather source is configured, and no unrelated mix design or historical weather
+is assumed to apply to the current pour. OCR can make mistakes, so review inputs
+and model outputs before use.
 
 Authenticated, CSRF-protected JSON endpoints:
 
@@ -297,10 +312,50 @@ Report Builder accepts PDF, JPG and PNG files for a selected reporting date.
 It stores the original files first, extracts them without requiring review, and
 generates a report after all files for that date have processed successfully.
 Failed files remain available for preview and retry. Duplicate file content
-within the same project and date is reused. Adding new source documents creates
-a numbered report version; previous PDFs remain available in Reports.
+within the same project and date is reused. Adding new source documents or
+explicitly generating a report creates a numbered version, even if the source
+content is unchanged. Previous reports and PDFs remain available in Reports.
+The Generate button guards against repeated clicks and rejects requests based on
+an out-of-date version; refresh before retrying a conflicting request. Retry
+processing does not create an identical version.
 
 Extracted OCR values are unverified unless a human has reviewed the source.
+Use Review beside an uploaded document on the Reports page to confirm or
+correct its fields. Confirmation updates the current report as a new version,
+so its structured observations and verification status reach ML predictions.
+The prediction page identifies the report version and checked source documents.
+Automatic predictions use that version's saved observation snapshot;
+later reviews appear only in a newly generated report.
+Documents with an explicit date different from the report date cannot supply
+daily model inputs for that report. An older concrete mix design can supply
+mix concentrations only when its reviewed observations identify it as an
+approved specification and include explicit start and end dates covering the
+report date. Historical report versions created after the selected report are
+not used. A measured batch mass or volume is not itself a
+concrete-mix concentration; a concentration can be calculated from a mass and
+an explicit positive batch volume in the same source. Water volume is not
+converted to mass without a stated density. Reviewed documents can be reopened for corrections. Multiline
+rainfall observations retain qualifiers such as "after 3 PM" and are not
+silently treated as daily rainfall totals.
+
+Creating or updating a report automatically generates predictions from its saved
+observations and eligible earlier report history. Each model runs independently;
+missing or ambiguous evidence is available in the prediction explanation instead
+of being guessed. Reuploaded copies of SiteIntel-generated PDFs are not treated
+as independent sources of dated model inputs. A calculated
+30-day demand average requires thirty verified daily consumption observations.
+Existing manually entered project observations remain stored but are not used
+to override a report snapshot.
+
+The local OCR preprocessing supports dark-background documents. Existing
+reports and saved OCR are not rewritten when extraction improves; newly
+processed documents use the updated preprocessing. In Report Builder, choose
+**Reprocess** beside an uploaded document to preview the newly extracted values
+and text before confirming a save. Optionally generate a new report version
+after saving. Existing reviewed observations remain unchanged and continue to
+take precedence in reports; reprocessing does not verify new OCR. Existing
+reports, predictions, and original files are retained. OCR can still contain
+errors.
 Analytics separates verified and unverified series. Only average temperature
 and weather risk can be estimated, using respectively the mean and mode of at
 least three earlier human-reviewed records from the same project. Estimates

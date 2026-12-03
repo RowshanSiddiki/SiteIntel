@@ -1,15 +1,77 @@
 {% extends "project/base.html" %}
 {% block section %}
-<section class="panel">
-  <div class="panel-head">
-    <h2>ML Predictions</h2>
-    <a class="text-link" href="{{ url_for('dashboard.project_section', project_id=project.id, section='reports') }}">Upload a report</a>
+<section class="panel prediction-workspace" id="prediction-workspace">
+  <div class="panel-head"><h2>ML Predictions</h2>
+    <a class="text-link" href="{{ url_for('dashboard.project_section', project_id=project.id, section='report-builder') }}">Report Builder</a>
   </div>
-  <p class="muted">Use the latest daily report's validated observations. Unreviewed OCR is labelled; estimated values are excluded. Missing details can be entered manually.</p>
-  <button id="run-project-predictions" class="button button-primary" type="button" disabled>Run ML Predictions</button>
-  <p id="prediction-run-status" class="muted" role="status" hidden></p>
-  <div id="workspace-predictions" class="ml-grid"><p class="empty-copy">Loading…</p></div>
+  <p id="prediction-workspace-error" class="form-error" role="alert" hidden></p>
+  <div class="prediction-layout">
+    <div class="prediction-forms">
+      <form id="prediction-form" novalidate>
+        <section class="prediction-card" data-model="delay_risk">
+          <h3>Construction Delay Risk</h3>
+          <div class="prediction-fields">
+            {% for name, label, options in [
+              ('Weather_Risk', 'Weather risk', ['Low', 'Medium', 'High']),
+              ('Supplier_Delay', 'Supplier delay', ['No', 'Yes']),
+              ('Material_Availability', 'Material availability', ['Low', 'Medium', 'High']),
+              ('Equipment_Availability', 'Equipment availability', ['Low', 'Medium', 'High'])
+            ] %}
+            <label>{{ label }} <span class="required-mark" aria-hidden="true">*</span>
+              <select name="{{ name }}" required><option value="">Select</option>{% for option in options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}</select>
+              <small data-source-for="{{ name }}"></small>
+            </label>
+            {% endfor %}
+          </div>
+          <p class="prediction-feedback" role="status" aria-live="polite"></p>
+          <output class="result-value"></output>
+        </section>
+        <section class="prediction-card" data-model="concrete_strength">
+          <h3>Concrete Strength</h3>
+          <div class="prediction-fields">
+            {% for name, label, unit in [('age', 'Concrete age', 'days'), ('slag', 'Slag', 'kg/m³'), ('water', 'Water', 'kg/m³'), ('cement', 'Cement', 'kg/m³')] %}
+            <label>{{ label }} <span class="field-unit">({{ unit }})</span> <span class="required-mark" aria-hidden="true">*</span>
+              <input type="number" name="{{ name }}" step="any" min="0" required>
+              <small data-source-for="{{ name }}"></small>
+            </label>
+            {% endfor %}
+          </div>
+          <p class="prediction-feedback" role="status" aria-live="polite"></p>
+          <output class="result-value"></output>
+        </section>
+        <section class="prediction-card" data-model="cement_demand">
+          <h3>Cement Demand</h3>
+          <div class="prediction-fields">
+            {% for name, label, unit, minimum in [('rain_mm', 'Rainfall', 'mm', '0'), ('avg_temp_c', 'Average temperature', '°C', ''), ('planned_pour_tonnes', 'Planned pour', 'tonnes', '0'), ('site_rolling_mean_30', '30-day site demand average', 'tonnes', '0')] %}
+            <label>{{ label }} <span class="field-unit">({{ unit }})</span> <span class="required-mark" aria-hidden="true">*</span>
+              <input type="number" name="{{ name }}" step="any" {% if minimum %}min="{{ minimum }}"{% endif %} required>
+              <small data-source-for="{{ name }}"></small>
+            </label>
+            {% endfor %}
+          </div>
+          <p class="prediction-feedback" role="status" aria-live="polite"></p>
+          <output class="result-value"></output>
+        </section>
+        <button id="run-ml-predictions" class="button button-primary" type="submit" disabled>Run ML Predictions</button>
+      </form>
+    </div>
+    <section class="prediction-report" aria-labelledby="prediction-report-title">
+      <h3 id="prediction-report-title">Daily Construction Report</h3>
+      <label for="prediction-report-selector">Report</label>
+      <select id="prediction-report-selector" disabled><option value="">Loading reports…</option></select>
+      <p id="prediction-report-message" class="muted" role="status"></p>
+      <iframe id="prediction-report-viewer" title="Selected daily construction report PDF" hidden></iframe>
+      <a id="prediction-report-download" class="text-link" hidden>Download report</a>
+      <section id="extracted-ml-inputs" class="extracted-ml-inputs" aria-labelledby="extracted-ml-title">
+        <h3 id="extracted-ml-title">AI-Extracted ML Inputs</h3>
+        <p id="extracted-ml-status" class="muted" role="status">Loading report observations…</p>
+        <div id="extracted-ml-groups"></div>
+      </section>
+    </section>
+  </div>
 </section>
-<p class="muted small-note">Need a one-off estimate? <a class="text-link" href="{{ url_for('dashboard.ml_predictions') }}">Open the standalone calculators</a>.</p>
 {% endblock %}
-{% block page_scripts %}<script defer src="{{ url_for('static', filename='js/report.js', v='20261202-predictions') }}"></script>{% endblock %}
+{% block page_scripts %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/prediction-workspace.css') }}">
+<script defer src="{{ url_for('static', filename='js/prediction-workspace.js') }}"></script>
+{% endblock %}

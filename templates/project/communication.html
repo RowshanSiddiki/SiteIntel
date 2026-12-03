@@ -4,57 +4,66 @@
 {% block section %}
 <div id="communication-module" class="communication-page" data-editable="{{ 'true' if can_edit else 'false' }}">
   <header class="communication-head">
-    <div><h2>Email Assistant</h2><p>Prepare, refine and copy project emails.</p></div>
+    <div><h2>Email Assistant</h2><p>Create and manage project emails.</p></div>
   </header>
   <p id="communication-error" class="form-error" role="alert" hidden></p>
   <p id="communication-status" class="communication-notice" role="status" hidden></p>
   <button id="communication-retry" class="button button-secondary button-small" type="button" hidden>Retry loading</button>
   {% if can_edit %}
-  <section class="panel communication-panel" id="composer-panel">
-    <div class="panel-head"><h2>AI Email Generator</h2></div>
+  <div id="composer-panel" class="communication-workspace">
+  <section class="panel communication-panel communication-assistant" aria-labelledby="assistant-title">
+    <div class="communication-section-head"><h2 id="assistant-title">AI Email Assistant</h2></div>
     <div class="communication-recipient communication-form">
       <label>Contact <select id="draft-contact"><option value="">Choose a contact (optional)</option></select></label>
       <label>Recipient email <input id="draft-recipient" form="draft-form" type="email" maxlength="254" placeholder="Optional"></label>
     </div>
-    <form id="generate-form" class="communication-form">
-      <label>What would you like to communicate?
-        <textarea id="draft-instruction" maxlength="1000" rows="3" placeholder="Describe the email you need" required></textarea>
+    <form id="assistant-form" class="communication-form">
+      <label>Instructions / existing email
+        <textarea id="assistant-input" maxlength="20000" rows="5" placeholder="Describe your email or paste an existing message" required></textarea>
       </label>
-      <div><button id="generate-draft" class="button button-secondary button-small" type="submit">{{ icon("lightbulb", 15) }} Generate with AI</button></div>
-      <p class="communication-help">AI requests send your input, selected contact name and role, and relevant project data to the configured language model provider. The improver sends the pasted email; project updates send recent reports and analytics. Review all facts before use.</p>
+        <details class="communication-disclosure">
+          <summary>Original subject (optional)</summary>
+          <label>Original subject <input id="improve-subject" maxlength="200"></label>
+        </details>
+          <fieldset class="communication-tone">
+            <legend>Tone</legend>
+            <div class="communication-tone-options">
+              {% for tone in ['Professional', 'Polite', 'Friendly', 'Urgent'] %}
+              <label><input type="radio" name="tone" value="{{ tone }}" {% if loop.first %}checked{% endif %}><span>{{ tone }}</span></label>
+              {% endfor %}
+            </div>
+          </fieldset>
+          <div class="communication-actions">
+            <button id="generate-draft" class="button button-primary button-small" type="submit">Generate Email</button>
+            <button id="improve-email" class="button button-secondary button-small" type="button">Improve Email</button>
+            <button id="project-update" class="button button-secondary button-small" type="button">Generate Project Update</button>
+            <button id="improve-use-draft" class="button button-secondary button-small" type="button">Use current draft</button>
+          </div>
     </form>
-    <section class="communication-tool">
-      <h2>AI Email Improver</h2>
-      <form id="improve-form" class="communication-form">
-        <label>Original subject (optional) <input id="improve-subject" maxlength="200"></label>
-        <label>Existing email <textarea id="improve-body" maxlength="20000" rows="4" placeholder="Paste an email or use the current draft" required></textarea></label>
-        <div class="communication-actions">
-          <label>Tone <select id="improve-tone"><option>Professional</option><option>Polite</option><option>Friendly</option><option>Urgent</option></select></label>
-          <button id="improve-use-draft" class="button button-secondary button-small" type="button">Use current draft</button>
-          <button class="button button-secondary button-small" type="submit">Improve email</button>
-        </div>
-      </form>
-    </section>
-    <section class="communication-tool">
-      <h2>AI Project Update</h2>
-      <p class="communication-help">Use available project reports, progress, materials and expenses. Review all facts before copying.</p>
-      <button id="project-update" class="button button-secondary button-small" type="button">Generate project update</button>
-      <div id="update-reports" class="communication-sources" hidden></div>
-    </section>
-    <h2 id="composer-title" class="communication-composer-title">Compose a draft</h2>
+    <details class="communication-disclosure">
+      <summary>About AI and privacy</summary>
+      <p>AI requests send your input, selected contact name and role, and relevant project data to the configured language model provider. The improver sends the pasted email; project updates send recent reports and analytics. Review generated facts before use.</p>
+    </details>
+    <details id="update-reports" class="communication-disclosure" hidden>
+      <summary>Project update sources</summary>
+      <div id="update-report-list"></div>
+    </details>
+  </section>
+  <section class="panel communication-panel communication-draft" id="draft-panel" aria-labelledby="composer-title">
+    <div class="communication-section-head"><h2 id="composer-title">Email Draft</h2></div>
     <form id="draft-form" class="communication-form">
       <label>Subject <input id="draft-subject" maxlength="200" required></label>
       <label>Message <textarea id="draft-body" maxlength="20000" rows="9" required></textarea></label>
       <div id="draft-sources" class="communication-sources" hidden></div>
       <div class="communication-actions">
-        <button id="draft-save" class="button button-primary button-small" type="submit">Save draft</button>
+        <button id="draft-save" class="button button-primary button-small" type="submit">Save Draft</button>
         <button id="draft-preview" class="button button-secondary button-small" type="button">Preview</button>
         <button id="draft-copy" class="button button-secondary button-small" type="button">Copy Email</button>
         <button id="draft-clear-sources" class="text-button" type="button" hidden>Remove source references</button>
       </div>
     </form>
-    <p class="communication-help">Open your email application, paste the copied content, and send manually.</p>
   </section>
+  </div>
   {% else %}
   <p class="communication-help">Only project owners and editors can manage contacts and drafts.</p>
   {% endif %}
@@ -81,14 +90,16 @@
   <dialog id="communication-preview" class="communication-dialog">
     <div class="panel-head"><h2>Email preview</h2><button id="preview-close" class="button button-secondary button-small" type="button" aria-label="Close preview">{{ icon("x", 16) }}</button></div>
     <p class="communication-help">Open your email application, paste the copied content, and send manually.</p>
-    <dl><dt>To</dt><dd id="preview-recipient"></dd><dt>Subject</dt><dd id="preview-subject"></dd></dl>
-    <div id="preview-body" class="communication-preview-body"></div>
+    <div class="communication-preview-paper">
+      <dl><dt>To</dt><dd id="preview-recipient"></dd><dt>Subject</dt><dd id="preview-subject"></dd></dl>
+      <div id="preview-body" class="communication-preview-body"></div>
+    </div>
     <button id="preview-copy" class="button button-secondary button-small" type="button">Copy Email</button>
     <p id="preview-copy-status" class="communication-help" role="status" hidden></p>
   </dialog>
 </div>
 {% endblock %}
 {% block page_scripts %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/communication.css', v='20261202-assistant') }}">
-<script defer src="{{ url_for('static', filename='js/communication.js', v='20261202-assistant') }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/communication.css', v='20261202-unified') }}">
+<script defer src="{{ url_for('static', filename='js/communication.js', v='20261202-unified') }}"></script>
 {% endblock %}
